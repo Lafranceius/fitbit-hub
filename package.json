@@ -1,0 +1,29 @@
+{
+  "name": "fitbit-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted Fitbit dashboard (Google Health API) with a GPS run coach that talks through your AirPods.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "tsc --noEmit && vitest run",
+    "build": "node scripts/build.mjs",
+    "dev": "npm run build && PORT=8096 PUBLIC_URL=http://localhost:8096 DB_PATH=./data/dev.db node dist/server.js",
+    "deploy": "bash scripts/deploy.sh",
+    "set-env": "bash scripts/set-env.sh",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "hono": "^4.13.27"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

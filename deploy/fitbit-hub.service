@@ -1,0 +1,17 @@
+[Unit]
+Description=Fitbit Hub (Google Health dashboard + run coach)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/fitbit-hub
+EnvironmentFile=%h/fitbit-hub/.env
+Environment=DB_PATH=%h/fitbit-hub/data/hub.db
+ExecStart=%h/.local/node/bin/node %h/fitbit-hub/dist/server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,20 @@
+# secrets: never commit
+.env
+*.env
+!.env.example
+.deploy.env
+*.pem
+*.key
+client_secret*.json
+
+# local data (tokens + health data live in the database)
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+
+node_modules/
+dist/
+.DS_Store
+.claude/
