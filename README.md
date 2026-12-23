@@ -1,6 +1,25 @@
 # fitbit-hub
 
-My Fitbit data on my own server, plus a run coach that talks in my AirPods.
+My Fitbit data on my own server, plus a run coach that talks in my AirPods. It has since grown into my own iPhone app.
+
+![The iPhone app: today, the day part by part, activities, logging a set](app.png)
+
+*Screenshots use invented data.*
+
+## The iPhone app
+
+I made it because phones stop tracking for web pages when the screen locks, and my band has no screen.
+
+- Tracks pace, distance and heart rate with the phone locked, and shows them on the lock screen
+- Live heart rate straight from the band over Bluetooth
+- Talks in my AirPods on a run and understands "pace", "pause" or "target five thirty"
+- Shows what each part of the day added: steps, distance, calories and heart rate
+- Logs a set with one tap, with a rest timer and the next target
+- Siri, a widget and alarms
+
+Built with Swift (Core Bluetooth, Core Location, ActivityKit, App Intents, AlarmKit) around the web app. Its source is not in this repository. What you find here is the first version: the web app and the server.
+
+## The web app
 
 It pulls everything from the Google Health API (the old Fitbit Web API was shut down in November 2026) into SQLite every 15 minutes and shows it as a web app I keep on my phone's home screen: steps, heart rate, sleep stages, HRV, SpO2, VO2 max, weight, workouts and the rest.
 
