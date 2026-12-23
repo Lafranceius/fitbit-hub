@@ -1,0 +1,81 @@
+// Fitbit Hub widget for the Scriptable app. Run it once here to enter the two keys, then add it to
+// the Home Screen or Lock Screen. The keys are kept in the iPhone's keychain, not in this script.
+const SITE = '__ORIGIN__';
+const ID = 'fitbit-hub-id';
+const SECRET = 'fitbit-hub-secret';
+
+async function askKeys() {
+  const a = new Alert();
+  a.title = 'Fitbit Hub';
+  a.message = 'Paste the two values of the Cloudflare service token.';
+  a.addTextField('Client ID', Keychain.contains(ID) ? Keychain.get(ID) : '');
+  a.addSecureTextField('Client Secret');
+  a.addAction('Save');
+  a.addCancelAction('Cancel');
+  if ((await a.presentAlert()) === -1) return;
+  // Cloudflare's copy button can include the header name. Keep only the value.
+  const clean = (v) => v.trim().replace(/^CF-Access-Client-(Id|Secret)\s*:\s*/i, '');
+  Keychain.set(ID, clean(a.textFieldValue(0)));
+  if (a.textFieldValue(1).trim()) Keychain.set(SECRET, clean(a.textFieldValue(1)));
+}
+
+async function load() {
+  if (!Keychain.contains(ID) || !Keychain.contains(SECRET)) return { error: 'Open Scriptable and run this once' };
+  const r = new Request(`${SITE}/api/widget`);
+  r.headers = { 'CF-Access-Client-Id': Keychain.get(ID), 'CF-Access-Client-Secret': Keychain.get(SECRET) };
+  r.timeoutInterval = 15;
+  try {
+    const d = await r.loadJSON();
+    return d && d.plan ? d : { error: 'No data yet' };
+  } catch (e) {
+    const code = r.response ? r.response.statusCode : 0;
+    return { error: code === 0 ? 'No connection' : 'Login refused. Check the service token and its policy' };
+  }
+}
+
+const GREY = new Color('#a3a3a8');
+function line(box, text, size, bold, color) {
+  const t = box.addText(text);
+  t.font = bold ? Font.boldSystemFont(size) : Font.systemFont(size);
+  if (color) t.textColor = color;
+  t.lineLimit = 1;
+  t.minimumScaleFactor = 0.6;
+  return t;
+}
+function heart(d) {
+  if (!d.heart) return null;
+  const min = Math.max(0, Math.round((Date.now() - d.heart.at) / 60000));
+  return `${d.heart.bpm} bpm, ${min < 60 ? `${min} min` : `${Math.round(min / 60)} h`} ago`;
+}
+
+function build(d, family) {
+  const w = new ListWidget();
+  w.url = `${SITE}/live`;
+  w.refreshAfterDate = new Date(Date.now() + 15 * 60000);
+  const lock = family.startsWith('accessory');
+  if (!lock) w.backgroundColor = new Color('#1a1a1b');
+  const ink = lock ? null : Color.white();
+  if (d.error) { line(w, 'Fitbit Hub', 13, true, ink); const t = line(w, d.error, 12, false, lock ? null : GREY); t.lineLimit = 3; return w; }
+  const steps = d.steps == null ? null : `${d.steps} steps`;
+  if (family === 'accessoryInline') { line(w, d.readiness == null ? d.plan : `Ready ${d.readiness} · ${d.plan}`, 12, false, null); return w; }
+  if (family === 'accessoryCircular') { line(w, d.readiness == null ? '–' : String(d.readiness), 22, true, null).centerAlignText(); line(w, 'ready', 10, false, null).centerAlignText(); return w; }
+  if (lock) { line(w, d.plan, 14, true, null); line(w, d.readiness == null ? steps || '' : `Readiness ${d.readiness}`, 12, false, null); const h = heart(d); if (h) line(w, h, 12, false, null); return w; }
+  line(w, 'READINESS', 10, true, GREY);
+  if (d.readiness == null) line(w, 'Learning', 22, true, ink);
+  else line(w, String(d.readiness), 36, true, new Color(d.readiness >= 65 ? '#4cc26a' : d.readiness >= 40 ? '#e8b339' : '#e5645a'));
+  w.addSpacer();
+  line(w, d.plan, 15, true, ink);
+  if (family !== 'small' && d.detail) { const t = line(w, d.detail, 12, false, GREY); t.lineLimit = 2; }
+  const small = [steps, heart(d)].filter(Boolean);
+  if (family === 'small') small.forEach((s) => line(w, s, 11, false, GREY));
+  else line(w, [...small, d.bed ? `bed ${d.bed}` : null].filter(Boolean).join('  ·  '), 12, false, GREY);
+  return w;
+}
+
+if (config.runsInWidget) {
+  Script.setWidget(build(await load(), config.widgetFamily || 'small'));
+} else {
+  await askKeys();
+  await build(await load(), 'medium').presentMedium();
+}
+Script.complete();

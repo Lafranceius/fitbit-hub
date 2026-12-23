@@ -1,7 +1,7 @@
 // Network first for everything; the cache is only a fallback so the app shell opens offline.
 // API responses are never cached (health data stays on the server).
-const CACHE = 'fitbit-hub-v1';
-const SHELL = ['/', '/app.css', '/js/app.js', '/js/charts.js', '/js/run.js', '/js/tracker.js', '/js/voice.js', '/manifest.webmanifest', '/icons/icon.svg'];
+const CACHE = 'fitbit-hub-v12';
+const SHELL = ['/', '/app.css', '/js/app.js', '/js/charts.js', '/js/run.js', '/js/tracker.js', '/js/voice.js', '/js/live.js', '/js/heart.js', '/js/strength.js', '/js/coach.js', '/js/band.js', '/js/icons.js', '/js/engine.js', '/js/native.js', '/js/alarms.js', '/js/wake.js', '/js/pocket.js', '/js/progress.js', '/js/setup.js', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));

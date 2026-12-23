@@ -310,9 +310,15 @@ export function wordsToDigits(text) {
  * @returns {{ cmd: string, value?: number } | null}
  */
 export function parseCommand(raw) {
-  const text = wordsToDigits(String(raw ?? '').toLowerCase().replace(/[.,!?]/g, ' ')).replace(/\s+/g, ' ').trim();
+  const text = wordsToDigits(String(raw ?? '').toLowerCase().replace(/[.,!?]/g, ' ').replace(/([a-z])(\d)/g, '$1 $2')).replace(/\s+/g, ' ').trim();
   if (!text) return null;
 
+  // Speech recognition writes "five forty five" as 545.
+  const joined = /\b(?:target|goal|set(?: my)? pace)\b(?: pace)?(?: to| at| of)?\s+(\d{1,2})([0-5]\d)\b/.exec(text);
+  if (joined) {
+    const sec = Number(joined[1]) * 60 + Number(joined[2]);
+    if (sec >= 120 && sec <= 1200) return { cmd: 'target', value: sec };
+  }
   const target = /\b(?:target|goal|set(?: my)? pace)\b(?: pace)?(?: to| at| of)?\s+(\d{1,2})(?:\s*(?::|minutes?|min)\s*(?:and\s*)?|\s+)?(\d{1,2})?/.exec(text);
   if (target) {
     const sec = Number(target[1]) * 60 + Number(target[2] ?? 0);

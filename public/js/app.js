@@ -1,4 +1,6 @@
 import { columnChart, lineChart, segmentedBar } from './charts.js';
+import { icon } from './icons.js';
+import { isNative, native, onNative } from './native.js';
 import { formatDuration, formatPace } from './tracker.js';
 
 // ------------------------------------------------------------------ helpers
@@ -65,8 +67,18 @@ function banners(st) {
   return out.join('');
 }
 
-const tile = (label, value, unit = '') =>
-  `<div class="tile ${value === '–' ? 'empty' : ''}"><div class="label">${label}</div><div class="value num">${value}${value !== '–' && unit ? `<small>${unit}</small>` : ''}</div></div>`;
+/** A coloured pill: icon, label, value, and a fill that shows progress when there is a goal. */
+function pill({ ic, tone, label, value, unit = '', fill = null, to, id = '' }) {
+  const none = value == null || value === '–';
+  const inner = `<i class="fill" style="width:${none || fill == null ? 0 : Math.min(100, Math.max(0, fill * 100))}%"></i><span class="pic">${icon(ic)}</span><span class="ptx"><span class="plabel">${label}</span><b class="num" ${id ? `id="${id}"` : ''}>${none ? '<em>No data yet</em>' : `${value}${unit ? `<small>${unit}</small>` : ''}`}</b></span>`;
+  return to.startsWith('#') ? `<button class="pill t-${tone} ${none ? 'none' : ''}" data-jump="${to}">${inner}</button>` : `<a class="pill t-${tone} ${none ? 'none' : ''}" href="${to}">${inner}</a>`;
+}
+
+/** Only shown when there is something to show: not every band measures everything. */
+const known = (p) => (p.value == null || p.value === '–' ? '' : pill(p));
+
+const tile = (label, value, unit = '') => value === '–' ? '' :
+  `<div class="tile"><div class="label">${label}</div><div class="value num">${value}${unit ? `<small>${unit}</small>` : ''}</div></div>`;
 
 const ICON_PREV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>';
 const ICON_NEXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg>';
@@ -82,37 +94,86 @@ async function viewToday(main, params) {
   $('#prev').onclick = () => navigate(`/?date=${addDays(date, -1)}`);
   $('#next').onclick = () => navigate(addDays(date, 1) >= st.today ? '/' : `/?date=${addDays(date, 1)}`);
 
-  const d = await api(`/api/day?date=${date}`);
+  const [d, ins, tr, band, day] = await Promise.all([api(`/api/day?date=${date}`), api(`/api/insights?date=${date}`), isToday ? api('/api/train') : null, isToday ? api('/api/band') : null, api(`/api/day/parts?date=${date}`)]);
+  shownDay = isToday ? JSON.stringify(d) : null;
+  const tracker = st.devices.map((x) => Date.parse(x.lastSyncTime)).filter(Number.isFinite).sort((a, b) => b - a)[0];
+  const battery = isToday ? st.devices.map((x) => x.batteryLevel).find(Number.isFinite) : null;
   const goal = 10000;
-  const pct = d.steps ? Math.min(100, (d.steps / goal) * 100) : 0;
   const sleepMin = d.sleep?.minutesAsleep;
+  const lastHr = d.hr.at(-1);
+  const load = ins.load;
+  const done = tr?.week.reduce((a, w) => a + Math.min(w.done, w.goal), 0);
+  const want = tr?.week.reduce((a, w) => a + w.goal, 0);
+  const odd = ins.vitals.filter((v) => v.state === 'above' || v.state === 'below').length;
+  const learned = ins.vitals.some((v) => v.state !== 'learning');
+  const trend = (m) => `/trends?days=30&m=${m}`;
   main.innerHTML = `
     ${banners(st)}
-    <section class="card hero">
-      <div class="label">Steps</div>
-      <div class="value">${fmt.int(d.steps)}</div>
-      <div class="sub">${fmt.km(d.distanceKm)} · ${fmt.int(d.floors)} floors · goal ${nf.format(goal)}</div>
-      <div class="meter" role="meter" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100" aria-label="Step goal progress"><i style="width:${pct}%"></i></div>
-    </section>
-    <section class="tiles">
-      ${tile('Resting heart rate', fmt.int(d.restingHr), 'bpm')}
-      ${tile('Sleep', sleepMin == null ? '–' : fmt.hm(sleepMin))}
-      ${tile('HRV', fmt.one(d.hrv), 'ms')}
-      ${tile('Active Zone Minutes', fmt.int(d.azm))}
-      ${tile('Calories burned', fmt.int(d.calories), 'kcal')}
-      ${tile('Active minutes', fmt.int(d.activeMinutes))}
-      ${tile('SpO2', fmt.one(d.spo2), '%')}
-      ${tile('Breathing rate', fmt.one(d.breathingRate), '/min')}
-      ${tile('Skin temp vs. usual', d.skinTempDelta == null ? '–' : `${d.skinTempDelta > 0 ? '+' : ''}${fmt.one(d.skinTempDelta)}`, '°C')}
-      ${tile('Cardio fitness', fmt.one(d.vo2max), 'VO2 max')}
-      ${tile('Weight', fmt.one(d.weightKg), 'kg')}
-      ${tile('Water', d.waterMl == null ? '–' : fmt.one(d.waterMl / 1000), 'L')}
-    </section>
-    <section class="card"><div class="card-head"><h2>Heart rate</h2><span class="muted small" id="hrsub"></span></div><div id="hr"></div></section>
-    <section class="card"><div class="card-head"><h2>Steps by hour</h2></div><div id="steps"></div></section>
-    <section class="card"><div class="card-head"><h2>Sleep</h2><a href="/sleep">All nights</a></div><div id="sleep"></div></section>
-    <section class="card"><div class="card-head"><h2>Workouts</h2><a href="/activity">All</a></div><div id="ex"></div></section>
+    ${isToday && (isNative || (st.connected && !st.demo)) ? `<div class="topline">${isNative ? `<a class="chip" id="wake" href="/alarms">${icon('alarm')}<span>Alarm</span></a>` : ''}${battery == null ? '' : `<span class="chip ${battery <= 20 ? 'low' : ''}" title="Band battery">${icon('battery')}${battery}%</span>`}<span class="muted small" id="fresh">${freshText(st, tracker)}</span></div>` : ''}
+    ${ins.warning ? `<div class="banner critical"><span class="dot"></span><div>${esc(ins.warning)}</div></div>` : ''}
+    <div class="pages" id="pages">
+      <section class="page dash" aria-label="Today at a glance">
+        ${ring(ins.readiness)}
+        ${pill({ ic: 'steps', tone: 'move', label: 'Steps', value: fmt.int(d.steps), fill: (d.steps ?? 0) / goal, to: '#c-stepsday' })}
+        ${pill({ ic: 'sleep', tone: 'rest', label: d.nightOf === date ? 'Sleep' : 'Last sleep', value: sleepMin == null ? null : fmt.hm(sleepMin), fill: (sleepMin ?? 0) / 60 / ins.sleep.needH, to: '/sleep' })}
+        ${tr ? pill({ ic: 'dumbbell', tone: 'train', label: 'Training, 7 days', value: `${done} of ${want}`, fill: want ? done / want : 0, to: '/progress' })
+    : pill({ ic: 'dumbbell', tone: 'train', label: 'Workouts', value: String(d.exercises.length), to: '/activity' })}
+        ${pill({ ic: 'pin', tone: 'move', label: 'Distance', value: d.distanceKm == null ? null : fmt.km(d.distanceKm), to: trend('distanceKm') })}
+        ${pill({ ic: 'heart', tone: 'body', label: lastHr ? `Heart rate, ${fmt.time(lastHr[0])}` : 'Heart rate', value: lastHr ? String(Math.round(lastHr[1])) : null, unit: 'bpm', to: '#c-hr' })}
+        ${pill({ ic: 'flame', tone: 'move', label: 'Calories', value: fmt.int(d.calories), unit: 'kcal', to: trend('calories') })}
+        ${pill({ ic: 'bolt', tone: 'move', label: 'Zone minutes', value: fmt.int(d.azm), fill: (d.azm ?? 0) / 22, to: trend('azm') })}
+        ${pill({ ic: 'trend', tone: 'train', label: 'Weekly cardio', value: load.week == null ? null : String(load.week), fill: load.target ? load.week / load.target[1] : null, to: '#c-load' })}
+        ${pill({ ic: 'pulse', tone: 'body', label: 'Vitals', value: !ins.vitals.length ? null : !learned ? `${ins.vitals.length} measured` : odd ? `${odd} unusual` : 'All usual', to: '#c-vitals' })}
+      </section>
+      <section class="page dash" aria-label="Body and recovery">
+        ${known({ ic: 'spark', tone: 'rest', label: 'Sleep score', value: ins.sleep.score ? String(ins.sleep.score.score) : null, unit: 'of 100', fill: (ins.sleep.score?.score ?? 0) / 100, to: '/sleep' })}
+        ${known({ ic: 'bed', tone: 'rest', label: 'Sleep debt', value: ins.sleep.debtH == null ? null : fmt.one(ins.sleep.debtH), unit: 'h', to: '/sleep' })}
+        ${known({ ic: 'pulse', tone: 'body', label: 'HRV', value: fmt.one(d.hrv), unit: 'ms', to: trend('hrv') })}
+        ${known({ ic: 'heart', tone: 'body', label: 'Resting heart rate', value: fmt.int(d.restingHr), unit: 'bpm', to: trend('restingHr') })}
+        ${known({ ic: 'drop', tone: 'body', label: 'SpO2', value: fmt.one(d.spo2), unit: '%', to: trend('spo2') })}
+        ${known({ ic: 'wind', tone: 'body', label: 'Breathing rate', value: fmt.one(d.breathingRate), unit: '/min', to: trend('breathingRate') })}
+        ${known({ ic: 'temp', tone: 'body', label: d.skinTempDelta == null ? 'Skin temp, night' : 'Skin temp, change', value: d.skinTempDelta == null ? fmt.one(d.skinTempC) : `${d.skinTempDelta > 0 ? '+' : ''}${fmt.one(d.skinTempDelta)}`, unit: '°C', to: '#c-vitals' })}
+        ${known({ ic: 'medal', tone: 'train', label: 'Cardio fitness', value: fmt.one(d.vo2max), unit: 'VO2 max', to: trend('vo2max') })}
+        ${known({ ic: 'timer', tone: 'move', label: 'Active minutes', value: fmt.int(d.activeMinutes), to: '#c-stepsday' })}
+        ${known({ ic: 'climb', tone: 'move', label: 'Floors', value: fmt.int(d.floors), to: '#c-stepsday' })}
+        ${known({ ic: 'weight', tone: 'train', label: 'Weight', value: fmt.one(d.weightKg), unit: 'kg', to: trend('weightKg') })}
+        ${known({ ic: 'drop', tone: 'move', label: 'Water', value: d.waterMl == null ? null : fmt.one(d.waterMl / 1000), unit: 'L', to: '/data' })}
+      </section>
+    </div>
+    <div class="dots" id="dots"><button aria-label="Today at a glance" aria-current="true"></button><button aria-label="Body and recovery"></button></div>
+    ${isToday ? `<div class="actions"><a class="btn act" href="/live?log=1">${icon('plus')}Log</a><a class="btn act" href="/live">${icon('play')}Start</a><a class="btn act" href="/progress">${icon('trend')}Progress</a></div>` : ''}
+    <div id="noticed"></div>
+    ${tr ? planCard(tr) : ''}
+    ${partsCard(day, date, isToday)}
+    ${whyCard(ins.readiness)}
+    <div id="journal"></div>
+    ${isToday && ins.sleep.tonight ? `<section class="card tone-rest"><div class="card-head"><h2>${icon('bed')}In bed by ${ins.sleep.tonight.bed}</h2></div><p class="small muted">${fmt.one(ins.sleep.tonight.hours)} h of sleep before your usual ${ins.sleep.tonight.wake}.</p></section>` : ''}
+    <section class="card tone-body" id="c-hr"><div class="card-head"><h2>${icon('heart')}Heart rate</h2><span class="muted small num" id="hrsub"></span></div><div id="hr"></div><div id="zones"></div></section>
+    <section class="card tone-move" id="c-stepsday"><div class="card-head"><h2>${icon('steps')}Steps by hour</h2><span class="muted small num">goal ${nf.format(goal)}</span></div><div id="steps"></div></section>
+    <section class="card tone-rest"><div class="card-head"><h2>${icon('sleep')}Sleep${d.nightOf === date ? '' : `, ${fmt.date(d.nightOf)}`}</h2><a href="/sleep">All nights</a></div><div id="sleep"></div></section>
+    ${loadCard(ins)}
+    ${vitalsCard(ins, d)}
+    ${raceCard(ins)}
+    <section class="card tone-train"><div class="card-head"><h2>${icon('dumbbell')}Workouts</h2><a href="/activity">All</a></div><div id="ex"></div></section>
   `;
+  main.querySelectorAll('[data-jump]').forEach((b) => (b.onclick = () => {
+    const el = $(b.dataset.jump);
+    // A card without data is not drawn. The tap must still lead somewhere.
+    if (!el) return navigate({ '#c-hr': '/trends?days=30&m=restingHr', '#c-stepsday': '/trends?days=30&m=steps', '#c-load': '/progress', '#c-vitals': '/sleep' }[b.dataset.jump] ?? '/trends');
+    if (el?.tagName === 'DETAILS') el.open = true;
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }));
+  if (isNative) import('./alarms.js').then((m) => m.wakeChip($('#wake span')));
+  const pages = $('#pages');
+  const dots = [...$('#dots').children];
+  dots.forEach((b, i) => (b.onclick = () => pages.scrollTo({ left: i * pages.clientWidth, behavior: 'smooth' })));
+  pages.onscroll = () => { const at = Math.round(pages.scrollLeft / pages.clientWidth); dots.forEach((b, i) => b.setAttribute('aria-current', String(i === at))); };
+
+  if (band) import('./band.js').then((m) => {
+    if (!$('#journal')) return;
+    m.drawJournal($('#journal'), band);
+    m.drawNoticed($('#noticed'), band.noticed, () => route());
+  });
 
   // heart rate, whole day on the x axis
   const dayStart = new Date(`${date}T00:00:00`).getTime();
@@ -121,7 +182,7 @@ async function viewToday(main, params) {
     const vals = d.hr.map((p) => p[1]);
     $('#hrsub').textContent = `${Math.min(...vals)}–${Math.max(...vals)} bpm`;
   }
-  // break the line where minutes are missing (watch off the wrist)
+  // break the line where minutes are missing (band off the wrist)
   const hrPts = [];
   for (let i = 0; i < d.hr.length; i++) {
     if (i && d.hr[i][0] - d.hr[i - 1][0] > 10 * 60_000) hrPts.push([d.hr[i - 1][0] + 60_000, null]);
@@ -133,6 +194,11 @@ async function viewToday(main, params) {
     xTickFormat: (x) => String(new Date(x).getHours() || (x >= dayEnd ? 24 : 0)).padStart(2, '0'),
   });
 
+  zoneRows($('#zones'), ins.zones);
+  if (ins.load.days.some((x) => x.load)) {
+    columnChart($('#load'), { name: 'Cardio load', height: 130, format: (v) => String(Math.round(v)), data: ins.load.days.slice(-14).map((x) => ({ label: fmt.date(x.date), short: fmt.dow(x.date), value: x.load })) });
+  }
+
   // steps per hour from 15-minute windows
   const hours = Array.from({ length: 24 }, (_, h) => ({ label: `${String(h).padStart(2, '0')}:00`, short: String(h).padStart(2, '0'), value: null }));
   for (const [ts, v] of d.stepsIntraday) {
@@ -141,8 +207,82 @@ async function viewToday(main, params) {
   }
   columnChart($('#steps'), { data: hours, name: 'Steps per hour', format: (v) => `${fmt.int(v)} steps`, height: 150 });
 
+  // An empty chart says nothing. The pill at the top already shows there is no data.
+  if (!d.hr.length) $('#c-hr').remove();
+  if (!d.stepsIntraday.length) $('#c-stepsday').remove();
+
   renderSleep($('#sleep'), d.sleep);
   $('#ex').innerHTML = d.exercises.length ? `<ul class="list">${d.exercises.map(exerciseRow).join('')}</ul>` : '<p class="muted small">No workouts this day.</p>';
+}
+
+const LEVEL = { ready: ['good', 'Ready for a hard session'], steady: ['warning', 'Normal training is fine'], recover: ['critical', 'Go easy today'] };
+const NIGHTS = 5; // same as BASELINE_NIGHTS on the server
+/** The big ring: readiness, or how far the app is in learning what is normal. */
+function ring(r) {
+  const R = 66;
+  const C = 2 * Math.PI * R;
+  const arc = (from, len, cls) => `<circle class="${cls}" cx="80" cy="80" r="${R}" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-from}" transform="rotate(-90 80 80)"/>`;
+  const gap = 20;
+  const seg = C / NIGHTS;
+  const nights = Math.min(NIGHTS, r.nights);
+  const body = r.score == null
+    ? Array.from({ length: NIGHTS }, (_, i) => arc(i * seg + gap / 2, seg - gap, i < nights ? 'on learn' : 'off')).join('')
+    : `<circle class="off" cx="80" cy="80" r="${R}"/>${arc(0, Math.max(1, (C * r.score) / 100), `on ${r.level}`)}`;
+  const text = r.score == null
+    ? nights < NIGHTS ? `<span>Readiness</span><b class="num">${nights}/${NIGHTS}</b><span>nights learned</span>` : '<span>Readiness</span><b>–</b><span>no sleep yet</span>'
+    : `<span>Readiness</span><b class="num">${r.score}</b><span>${{ ready: 'Go hard', steady: 'Normal day', recover: 'Go easy' }[r.level]}</span>`;
+  return `<button class="ring" data-jump="#why"><svg viewBox="0 0 160 160" aria-hidden="true">${body}</svg><span class="rtx">${text}</span></button>`;
+}
+function whyCard(r) {
+  const parts = r.parts.map((p) => `<div class="part"><span>${esc(p.label)}</span><span class="muted small num">${esc(p.text)}</span><div class="meter"><i style="width:${p.score}%"></i></div></div>`).join('');
+  return `<details class="card fold" id="why"><summary><span class="grow"><b>Readiness</b><span class="meta">${r.score == null ? esc(r.missing) : `<i class="lv" style="background:var(--${LEVEL[r.level][0]})"></i>${LEVEL[r.level][1]}`}</span></span></summary>${parts}<p class="small muted">Built from HRV, resting heart rate, sleep and recent load, compared with your last 30 days. This app's own formula, not a Google score.</p></details>`;
+}
+const KIND = { run: 'Runs', gym: 'Strength', plyo: 'Jumps', sport: 'Sport' };
+function planCard(t) {
+  return `<section class="card plancard"><div class="label muted small">Today's session</div><h2 class="plan">${esc(t.plan.title)}</h2><p>${esc(t.plan.detail)}</p><p class="small muted">${t.plan.why.map(esc).join(' · ')}</p>
+    <a class="btn primary block" href="${esc(t.plan.link)}">${t.plan.kind === 'rest' || t.plan.kind === 'easy' ? 'Track a walk' : 'Start'}</a>
+    <div class="week">${t.week.map((w) => `<div><b class="num">${w.done}/${w.goal}</b><span>${KIND[w.kind]}</span></div>`).join('')}</div><p class="small muted">Last 7 days. <a href="/progress">Progress</a> · <a href="/more">Change goals</a></p></section>`;
+}
+function loadCard(ins) {
+  const l = ins.load;
+  if (l.week == null) return '';
+  const text = l.ratio == null ? esc(l.missing) : l.week < l.target[0] ? `Below your range of ${l.target[0]}–${l.target[1]}. Room for more.` : l.week > l.target[1] ? `Above your range of ${l.target[0]}–${l.target[1]}. Take an easier day.` : `Inside your range of ${l.target[0]}–${l.target[1]}.`;
+  return `<section class="card tone-train" id="c-load"><div class="card-head"><h2>${icon('trend')}Cardio load, 7 days</h2><b class="num">${l.week}</b></div><p class="small muted">${text}</p><div id="load"></div></section>`;
+}
+const TONE = { run: 'train', cycling: 'train', walk: 'move', 'beach-volleyball': 'sun', plyometrics: 'sun', 'jump-rope': 'sun', morning: 'move' };
+/** What each part of the day added. The bar is its share of the day's steps. */
+function partsCard(day, date, isToday) {
+  if (!day.parts.length) return '';
+  const total = day.parts.reduce((a, p) => a + (p.steps ?? 0), 0);
+  const row = (p) => {
+    const s = p.kind === 'session';
+    const ic = p.kind === 'sleep' ? 'sleep' : s ? MODE_ICON[p.mode] ?? 'timer' : { Night: 'sleep', Morning: 'sun', Afternoon: 'steps', Evening: 'bed' }[p.name];
+    const facts = [p.kind !== 'sleep' && p.steps != null && `<b>${fmt.int(p.steps)}</b> steps`, p.kind !== 'sleep' && p.km ? `<b>${fmt.km(p.km)}</b>` : '', p.kcal != null && `<b>${fmt.int(p.kcal)}</b> kcal`, p.avgHr && `<b>${p.avgHr}</b> bpm${s && p.maxHr ? `, max ${p.maxHr}` : ''}`].filter(Boolean);
+    const inner = `<span class="pic">${icon(ic)}</span><span class="grow"><span class="ptop"><b>${esc(p.name)}</b><span class="muted small num">${fmt.time(p.start)}–${p.open ? 'now' : fmt.time(p.end)}</span></span><span class="facts num">${facts.map((f) => `<span>${f}</span>`).join('') || '<span>Waiting for the band to sync</span>'}</span>${p.kind !== 'sleep' && total ? `<i class="share"><i style="width:${Math.round(((p.steps ?? 0) / total) * 100)}%"></i></i>` : ''}</span>`;
+    const cls = `dpart k-${p.kind} t-${p.kind === 'sleep' ? 'rest' : s ? TONE[p.mode] ?? 'body' : 'day'}`;
+    return `<li>${p.href ? `<a class="${cls}" href="${esc(p.href)}">${inner}</a>` : `<div class="${cls}">${inner}</div>`}</li>`;
+  };
+  return `<section class="card" id="c-parts"><div class="card-head"><h2>Your day, part by part</h2><a href="/?date=${addDays(date, -1)}">Day before</a></div><ul class="dparts">${day.parts.map(row).join('')}</ul>${day.syncedTo && isToday ? `<p class="small muted">Steps from the band up to ${fmt.time(day.syncedTo)}.</p>` : ''}</section>`;
+}
+const MODE_ICON = { 'jump-rope': 'rope', morning: 'sun', gym: 'dumbbell', calisthenics: 'flex', gymnastics: 'handstand', 'beach-volleyball': 'ball', run: 'run', plyometrics: 'jump', cycling: 'bike', walk: 'hike', swimming: 'swim', climbing: 'climb', yoga: 'yoga' };
+/** The band's numbers for one session. */
+const bandTiles = (b) => b.steps == null && b.kcal == null ? '<p class="muted small">Steps and calories show up here after the band has synced.</p>' : `<div class="tiles">${tile('Steps', fmt.int(b.steps))}${tile('Distance', b.km ? fmt.km(b.km) : '–')}${tile('Calories', fmt.int(b.kcal), 'kcal')}${tile('Avg heart rate', fmt.int(b.avgHr), 'bpm')}</div>`;
+
+function vitalsCard(ins, d) {
+  if (!ins.vitals.length) return '';
+  const word = { usual: ['ok', 'usual'], above: ['err', 'above usual'], below: ['err', 'below usual'], learning: ['off', 'learning'] };
+  return `<section class="card tone-body" id="c-vitals"><div class="card-head"><h2>${icon('pulse')}Vitals${d.nightOf === d.date ? '' : `, ${fmt.date(d.nightOf)}`}</h2></div><ul class="list">${d.skinTempC == null ? '' : `<li><div class="grow"><div class="title">Skin temperature</div><div class="meta num">${fmt.one(d.skinTempC)} °C${d.skinTempDelta == null ? '' : ` · ${d.skinTempDelta > 0 ? '+' : ''}${fmt.one(d.skinTempDelta)} from usual`}</div></div></li>`}${ins.vitals.map((v) => `<li><div class="grow"><div class="title">${esc(v.label)}</div><div class="meta num">${fmt.one(v.value)} ${esc(v.unit)}${v.low != null ? ` · usual ${fmt.one(v.low)}–${fmt.one(v.high)}` : ''}</div></div><span class="badge ${word[v.state][0]}">${word[v.state][1]}</span></li>`).join('')}</ul></section>`;
+}
+function raceCard(ins) {
+  const r = ins.running;
+  if (!r) return '';
+  const p = ([a, b]) => `${formatPace(a)}–${formatPace(b)} /km`;
+  return `<section class="card tone-train"><div class="card-head"><h2>${icon('run')}What you could run now</h2></div><ul class="list">${r.races.map((x) => `<li><div class="grow title">${esc(x.name)}</div><b class="num">${formatDuration(x.seconds)}</b></li>`).join('')}</ul><p class="small muted">Easy ${p(r.paces.easy)} · tempo ${p(r.paces.tempo)} · intervals ${p(r.paces.intervals)}. Estimated from ${fmt.km(r.from.km)} on ${fmt.dayTime(r.from.at)}.</p></section>`;
+}
+export function zoneRows(box, zones) {
+  const total = zones.reduce((a, z) => a + z.minutes, 0);
+  if (!box || !total) return;
+  box.innerHTML = `<div class="zones">${zones.map((z) => `<div><span>${esc(z.name)} <span class="muted small num">${z.min}–${z.max >= 220 ? '' : z.max}</span></span><div class="meter"><i style="width:${(z.minutes / total) * 100}%"></i></div><b class="num small">${Math.round(z.minutes)} min</b></div>`).join('')}</div>`;
 }
 
 function renderSleep(box, s) {
@@ -204,7 +344,8 @@ async function viewTrends(main, params) {
     { key: 'vo2max', title: 'Cardio fitness (VO2 max)', kind: 'line', f: (v) => fmt.one(v), avgF: fmt.one },
   ];
   const box = $('#charts');
-  box.innerHTML = charts.map((c) => `<section class="card"><div class="card-head"><h2>${c.title}</h2><span class="muted small num" id="avg-${c.key}"></span></div><div id="c-${c.key}"></div></section>`).join('');
+  const tone = (k) => (/sleep|deep|rem/.test(k) ? 'rest' : /Hr|hrv|spo2|breath/.test(k) ? 'body' : /weight|vo2/.test(k) ? 'train' : 'move');
+  box.innerHTML = charts.map((c) => `<section class="card tone-${tone(c.key)}"><div class="card-head"><h2>${c.title}</h2><span class="muted small num" id="avg-${c.key}"></span></div><div id="c-${c.key}"></div></section>`).join('');
   for (const c of charts) {
     const series = t.series[c.key];
     const a = avg(series);
@@ -224,6 +365,7 @@ async function viewTrends(main, params) {
       });
     }
   }
+  if (charts.some((c) => c.key === params.get('m'))) $(`#c-${params.get('m')}`).closest('.card').scrollIntoView({ block: 'center' });
 }
 
 // ------------------------------------------------------------------ Activity
@@ -231,9 +373,14 @@ async function viewTrends(main, params) {
 async function viewActivity(main) {
   const st = await getStatus();
   setTitle('Activity');
-  const [runs, ex] = await Promise.all([api('/api/runs'), api('/api/exercises?limit=40')]);
+  const { sportOf, flushActivities } = await import('./live.js');
+  await flushActivities();
+  const [runs, ex, live] = await Promise.all([api('/api/runs'), api('/api/exercises?limit=40'), api('/api/activities')]);
   main.innerHTML = `
     ${banners(st)}
+    <section class="card"><div class="card-head"><h2>Tracked live</h2><a href="/live">Start one</a></div>
+      ${live.activities.length ? `<ul class="list">${live.activities.map((a) => `<li><a class="row" href="/activities/${esc(a.id)}"><div class="grow"><div class="title">${sportOf(a.sport).icon} ${esc(a.name)}</div><div class="meta num">${fmt.dayTime(a.startedAt)} · ${formatDuration(a.activeS)}${a.sets.length ? ` · ${a.sets.length} sets` : ''}${a.avgHr ? ` · ${a.avgHr} bpm` : ''}</div></div>${a.endedAt ? '' : '<span class="badge off">not finished</span>'}</a></li>`).join('')}</ul>` : '<p class="muted small">Nothing yet.</p>'}
+    </section>
     <section class="card"><div class="card-head"><h2>Runs with the coach</h2><a href="/run">New run</a></div>
       ${runs.runs.length ? `<ul class="list">${runs.runs.map((r) => `<li><a class="row" href="/runs/${esc(r.id)}" data-link><div class="grow"><div class="title">${fmt.km(r.distanceM / 1000)} run</div><div class="meta num">${fmt.dayTime(r.startedAt)} · ${formatDuration(r.movingS)} · ${formatPace(r.avgPace)} /km</div></div>${r.targetPace ? `<span class="badge">target ${formatPace(r.targetPace)}</span>` : ''}</a></li>`).join('')}</ul>` : '<p class="muted small">No runs yet. Start one from the Run tab.</p>'}
     </section>
@@ -268,7 +415,7 @@ async function viewRunDetail(main, id) {
   const f = r.fitbit;
   $('#fitbit').innerHTML = f
     ? `<div class="tiles">${tile('Avg heart rate', fmt.int(f.avgHr), 'bpm')}${tile('Calories', fmt.int(f.calories), 'kcal')}${tile('Active Zone Minutes', fmt.int(f.azm))}${tile('Steps', fmt.int(f.steps))}</div>`
-    : '<p class="muted small">No matching Fitbit workout yet. Heart rate and calories show up here after your tracker syncs.</p>';
+    : bandTiles(r.band);
   if (r.hr.length) {
     lineChart($('#runhr'), { name: 'Heart rate during the run', points: r.hr, format: (v) => `${Math.round(v)} bpm`, xFormat: fmt.time });
   }
@@ -277,6 +424,48 @@ async function viewRunDetail(main, id) {
     if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to delete'; return; }
     await api(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' });
     navigate('/activity');
+  };
+}
+
+async function viewActivityDetail(main, id) {
+  const [a, { sportOf }, S] = await Promise.all([api(`/api/activities/${encodeURIComponent(id)}`), import('./live.js'), import('./strength.js')]);
+  setTitle(sportOf(a.sport).name);
+  const v = a.hr.map((p) => p[1]);
+  const step = a.hrSource === 'live' ? 5 : 60;
+  const zones = a.zones.map((z) => ({ ...z, minutes: (v.filter((b) => b >= z.min && b <= z.max).length * step) / 60 }));
+  const ids = [...new Set(a.sets.map((s) => s.ex))];
+  main.innerHTML = `
+    <section class="card hero"><div class="label">${fmt.dayTime(a.startedAt)}</div><div class="value num">${formatDuration(a.activeS)}</div>
+      <div class="sub">${esc(a.name)}${a.distanceM ? ` · ${fmt.km(a.distanceM / 1000)}` : ''}${a.rpe ? ` · effort ${a.rpe}/10` : ''}</div>${a.notes ? `<p>${esc(a.notes)}</p>` : ''}</section>
+    ${ids.map((ex) => { const c = S.CATALOG.find((k) => k.id === ex); if (!c) return ''; const sets = a.sets.filter((s) => s.ex === ex); const best = S.bestE1rm(sets); return `<section class="card"><div class="card-head"><h2>${esc(c.name)}</h2>${best && S.loaded(c) ? `<span class="muted small num">est. 1RM ${fmt.one(best)} kg</span>` : ''}</div><ol class="done">${sets.map((s) => `<li class="num">${esc(S.setText(c, s))}${s.warmup ? ' <span class="muted">warm-up</span>' : s.rir != null ? ` <span class="muted">${s.rir >= 4 ? '4+' : s.rir} left</span>` : ''}</li>`).join('')}</ol></section>`; }).join('')}
+    <section class="card"><div class="card-head"><h2>From your band</h2></div>${bandTiles(a.band)}</section>
+    <section class="card"><div class="card-head"><h2>Heart rate</h2><span class="muted small num">${v.length ? `avg ${Math.round(v.reduce((x, y) => x + y, 0) / v.length)} · max ${v.reduce((x, y) => Math.max(x, y))}` : ''}</span></div>
+      ${v.length ? '<div id="ahr"></div><div id="azones"></div>' : '<p class="muted small">None yet. It appears here when your band has synced.</p>'}</section>
+    <button class="btn danger block" id="del">Delete</button>`;
+  if (v.length) { lineChart($('#ahr'), { name: 'Heart rate (bpm)', points: a.hr, format: (x) => `${Math.round(x)} bpm`, xFormat: fmt.time }); zoneRows($('#azones'), zones); }
+  $('#del').onclick = async (e) => {
+    if (e.target.dataset.armed !== '1') { e.target.dataset.armed = '1'; e.target.textContent = 'Tap again to delete'; return; }
+    await api(`/api/activities/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    navigate('/activity');
+  };
+}
+
+async function viewMore(main) {
+  setTitle('More');
+  const { settings: s, maxHr } = await api('/api/train');
+  const num = (k, label, lo, hi, step = 1) => `<label class="field"><span>${label}</span><input type="number" name="${k}" min="${lo}" max="${hi}" step="${step}" value="${s[k] ?? ''}"></label>`;
+  main.innerHTML = `
+    <section class="card"><ul class="list links">${isNative ? '<li><a class="row" href="/alarms"><span class="grow title">Alarms</span>›</a></li>' : ''}<li><a class="row" href="/setup"><span class="grow title">Set up this phone and widget</span>›</a></li><li><a class="row" href="/progress"><span class="grow title">Progress</span>›</a></li><li><a class="row" href="/activity"><span class="grow title">Activities</span>›</a></li><li><a class="row" href="/sleep"><span class="grow title">Sleep</span>›</a></li><li><a class="row" href="/data"><span class="grow title">Google connection and all data</span>›</a></li></ul></section>
+    <form class="card" id="set"><div class="card-head"><h2>Your training</h2></div>
+      <div class="grid2">${num('runs', 'Runs a week', 0, 7)}${num('gym', 'Strength a week', 0, 7)}${num('plyo', 'Jump sessions a week', 0, 4)}${num('sport', 'Other sport a week', 0, 7)}${num('sleepNeedH', 'Sleep you need, hours', 5, 11, 0.25)}${num('barKg', 'Barbell weight, kg', 0, 30, 0.5)}</div>
+      <label class="field"><span>Max heart rate (empty: ${maxHr} from your age)</span><input type="number" name="maxHr" min="120" max="230" value="${s.maxHr ?? ''}"></label>
+      <label class="field"><span>Goal, for the coach</span><input type="text" name="goal" maxlength="300" value="${esc(s.goal)}" placeholder="e.g. jump higher, 10 km under 50 min"></label>
+      <label class="field"><span>Injuries or limits, for the coach</span><input type="text" name="limits" maxlength="300" value="${esc(s.limits)}"></label>
+      <button class="btn primary block">Save</button></form>`;
+  $('#set').onsubmit = async (e) => {
+    e.preventDefault();
+    await api('/api/train/settings', { method: 'PUT', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+    $('button', e.target).textContent = 'Saved';
   };
 }
 
@@ -390,6 +579,32 @@ async function viewData(main, params) {
   if (st.syncing) setTimeout(() => location.pathname === '/data' && route(), 5000);
 }
 
+// ------------------------------------------------------------------ fetch new data while the app is open
+
+let shownDay = null; // what Today currently shows, so it is only redrawn when something changed
+let refreshing = false;
+
+const freshText = (st, tracker) => `${refreshing ? 'Checking Google for new data…' : `Checked ${st.lastSync ? fmt.ago(st.lastSync.at) : 'never'}`}${tracker ? ` · tracker last reached Google at ${fmt.time(tracker)}` : ''}`;
+
+async function refresh() {
+  if (refreshing || document.visibilityState !== 'visible' || document.body.classList.contains('running')) return;
+  refreshing = true;
+  try {
+    const st = await getStatus();
+    if (!st.connected) return;
+    await api('/api/sync?quick=1', { method: 'POST' });
+    const now = await getStatus(true);
+    refreshing = false;
+    if (location.pathname !== '/' || new URLSearchParams(location.search).get('date')) return;
+    const d = await api(`/api/day?date=${now.today}`);
+    if (JSON.stringify(d) !== shownDay) return void route();
+    const tracker = now.devices.map((x) => Date.parse(x.lastSyncTime)).filter(Number.isFinite).sort((a, b) => b - a)[0];
+    if ($('#fresh')) $('#fresh').textContent = freshText(now, tracker);
+  } catch { /* offline: the next try is a minute away */ } finally { refreshing = false; }
+}
+document.addEventListener('visibilitychange', refresh);
+setInterval(refresh, 60_000);
+
 // ------------------------------------------------------------------ router
 
 const routes = [
@@ -398,6 +613,13 @@ const routes = [
   [/^\/activity$/, viewActivity],
   [/^\/sleep$/, viewSleep],
   [/^\/data$/, viewData],
+  [/^\/more$/, viewMore],
+  [/^\/setup$/, async (main) => (await import('./setup.js')).viewSetup(main)],
+  [/^\/alarms$/, async (main) => (await import('./alarms.js')).viewAlarms(main)],
+  [/^\/progress$/, async (main) => (await import('./progress.js')).viewProgress(main)],
+  [/^\/coach$/, async (main, params) => (await import('./coach.js')).viewCoach(main, params)],
+  [/^\/live$/, async (main, params) => (await import('./live.js')).viewLive(main, params)],
+  [/^\/activities\/([\w-]+)$/, (main, _p, m) => viewActivityDetail(main, m[1])],
   [/^\/run$/, async (main, params) => (await import('./run.js')).viewRun(main, params)],
   [/^\/runs\/([\w-]+)$/, (main, _p, m) => viewRunDetail(main, m[1])],
 ];
@@ -413,8 +635,8 @@ export async function route() {
   const params = new URLSearchParams(location.search);
   for (const a of document.querySelectorAll('[data-nav]')) {
     const href = a.getAttribute('href');
-    a.toggleAttribute('aria-current', false);
-    if (href === path || (href === '/activity' && path.startsWith('/runs/')) || (href === '/' && path === '/sleep')) a.setAttribute('aria-current', 'page');
+    a.removeAttribute('aria-current');
+    if (href === path || (href === '/live' && path === '/run') || (href === '/more' && /^\/(activity|activities|runs|sleep|data|progress|setup|alarms)/.test(path))) a.setAttribute('aria-current', 'page');
   }
   for (const [re, fn] of routes) {
     const m = re.exec(path);
@@ -446,5 +668,17 @@ document.addEventListener('click', (e) => {
 });
 window.addEventListener('popstate', route);
 
+if (localStorage.getItem('live:pending')) import('./live.js').then((m) => m.flushActivities());
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 route();
+refresh();
+
+if (isNative) {
+  document.documentElement.classList.add('native');
+  // Siri and the widget can ask for a page. The app keeps it until it is fetched here.
+  const wanted = () => native('ready').then((path) => { if (path) navigate(path); });
+  onNative('open', wanted);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wanted(); });
+  import('./run.js').then((m) => m.flushNative()).catch(() => {});
+  wanted();
+}

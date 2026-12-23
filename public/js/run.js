@@ -1,7 +1,12 @@
 // The run screen: GPS pace, spoken coaching through AirPods, voice commands, AirPods buttons.
 import { $, api, esc, navigate, onLeave } from './app.js';
-import { Coach, RunTracker, formatDuration, formatPace, parseCommand, parsePace, spokenDuration, spokenKm, spokenPace, splitSentence, statusSentence } from './tracker.js';
-import { AirPodsRemote, Listener, keepAwake, recognitionSupported, speak, speechSupported, unlockSpeech } from './voice.js';
+import { Engine } from './engine.js';
+import { NativeEngine, isNative, native, onNative } from './native.js';
+import { formatDuration, formatPace, parseCommand, parsePace } from './tracker.js';
+import { autoConnect, disconnectHeart, heart, liveBpm, movement, onBeat, watchSynced } from './heart.js';
+import { heartCard, wireHeart } from './live.js';
+import { pocket } from './pocket.js';
+import { AirPodsRemote, Listener, isAwake, keepAwake, recognitionSupported, speak, unlockSpeech } from './voice.js';
 
 const SETTINGS_KEY = 'run:settings';
 const ACTIVE_KEY = 'run:active';
@@ -16,12 +21,38 @@ let session = null; // the run in progress (survives tab switches inside the app
 export async function viewRun(main, params) {
   $('#title').textContent = 'Run';
   $('#datenav').innerHTML = '';
-  if (session && session.tracker.state !== 'finished') { renderLive(main); return; }
+  if (session) { renderLive(main); return; }
+  if (isNative) {
+    const st = await native('state');
+    if (st.active && st.kind === 'run') {
+      const engine = new NativeEngine();
+      engine.last = st;
+      session = { engine, settings: loadSettings(), timers: [], heard: '' };
+      return attach(main);
+    }
+  }
   await flushPending();
   renderSetup(main, params.get('start') === '1');
 }
 
 // ------------------------------------------------------------------ setup
+
+const BROWSER_HELP = `
+          <li>Say <b>"pace"</b>, <b>"how am I doing"</b>, <b>"distance"</b>, <b>"time"</b>, <b>"average"</b>.</li>
+          <li>Say <b>"target five thirty"</b> to change the target, <b>"no target"</b> to clear it.</li>
+          <li>Say <b>"pause"</b>, <b>"resume"</b>, <b>"be quiet"</b>, <b>"coach on"</b>, <b>"finish run"</b> (then <b>"yes"</b>).</li>
+          <li>AirPods: press once for full status, twice for pace, three times to pause or resume.</li>
+          <li>Put the phone in your pocket. The screen turns black after 20 seconds and ignores touches, but keeps tracking. Hold a finger on it to come back.</li>
+          <li>Do not press the side button. It locks the phone, and that pauses tracking.</li>
+          <li>Live pace comes from the phone's GPS. Heart rate is live when the band is connected over Bluetooth. Otherwise it is added after the band syncs.</li>
+`;
+const APP_HELP = `
+          <li>Lock the phone and put it away. Pace, distance, heart rate and the voice in your ears go on.</li>
+          <li>Just say <b>"pace"</b>, <b>"status"</b>, <b>"distance"</b>, <b>"heart rate"</b>, <b>"pause"</b>, <b>"resume"</b>, <b>"target five thirty"</b>, <b>"be quiet"</b> or <b>"finish run"</b> (then <b>"yes"</b>).</li>
+          <li>With music on, the iPhone's own microphone listens, so the music keeps its sound. If it does not hear you in your pocket, say <b>"Hey Siri, pace in Fitbit Hub"</b>.</li>
+          <li>The lock screen shows pace, distance and heart rate, with a pause button.</li>
+          <li>Your music keeps playing. It gets quieter while the coach talks.</li>
+`;
 
 function renderSetup(main, autostart) {
   const s = loadSettings();
@@ -39,28 +70,25 @@ function renderSetup(main, autostart) {
         <div class="switch"><span>Announce every kilometre</span><input type="checkbox" id="annkm" ${s.announceKm ? 'checked' : ''}></div>
         <label class="field" style="margin-top:.4rem"><span>Also announce every</span>
           <select id="annmin">${[0, 5, 10, 15].map((m) => `<option value="${m}" ${m === s.announceMin ? 'selected' : ''}>${m ? `${m} minutes` : 'never'}</option>`).join('')}</select></label>
-        <div class="switch"><span>Voice commands${recognitionSupported() ? '' : ' <span class="muted small">(not supported in this browser)</span>'}</span><input type="checkbox" id="voice" ${s.voice && recognitionSupported() ? 'checked' : ''} ${recognitionSupported() ? '' : 'disabled'}></div>
-        <div class="switch"><span>AirPods presses tell me my pace</span><input type="checkbox" id="airpods" ${s.airpods ? 'checked' : ''}></div>
+        ${isNative ? `<div class="switch"><span>Listen for voice commands</span><input type="checkbox" id="voice" ${s.voice ? 'checked' : ''}></div>` : `<div class="switch"><span>Voice commands${recognitionSupported() ? '' : ' <span class="muted small">(not supported in this browser)</span>'}</span><input type="checkbox" id="voice" ${s.voice && recognitionSupported() ? 'checked' : ''} ${recognitionSupported() ? '' : 'disabled'}></div>
+        <div class="switch"><span>AirPods presses tell me my pace</span><input type="checkbox" id="airpods" ${s.airpods ? 'checked' : ''}></div>`}
       </section>
+      ${heartCard()}
       <button class="btn primary block" id="go" style="min-height:64px;font-size:1.15rem">Start run</button>
       <section class="card help" style="margin-top:.9rem">
         <h2 style="margin-bottom:.4rem">While running</h2>
         <ul class="small">
-          <li>Say <b>"pace"</b>, <b>"how am I doing"</b>, <b>"distance"</b>, <b>"time"</b>, <b>"average"</b>.</li>
-          <li>Say <b>"target five thirty"</b> to change the target, <b>"no target"</b> to clear it.</li>
-          <li>Say <b>"pause"</b>, <b>"resume"</b>, <b>"be quiet"</b>, <b>"coach on"</b>, <b>"finish run"</b> (then <b>"yes"</b>).</li>
-          <li>AirPods: press once for full status, twice for pace, three times to pause or resume.</li>
-          <li>Keep the screen on (the app holds it awake). Locking the phone pauses GPS in the browser.</li>
-          <li>Live pace comes from the phone's GPS. Google's API has no live Fitbit data, so heart rate is added to the run after your tracker syncs.</li>
+          ${isNative ? APP_HELP : BROWSER_HELP}
         </ul>
       </section>
     </div>`;
 
+  wireHeart(main);
   const collect = () => {
     const tp = parsePace($('#target').value);
     const next = {
-      targetPace: tp, tolerance: Number($('#tol').value), coach: $('#coach').checked, voice: $('#voice').checked,
-      airpods: $('#airpods').checked, announceKm: $('#annkm').checked, announceMin: Number($('#annmin').value),
+      targetPace: tp, tolerance: Number($('#tol').value), coach: $('#coach').checked, voice: $('#voice')?.checked ?? s.voice,
+      airpods: $('#airpods')?.checked ?? s.airpods, announceKm: $('#annkm').checked, announceMin: Number($('#annmin').value),
     };
     saveSettings(next);
     return next;
@@ -78,6 +106,7 @@ function renderSetup(main, autostart) {
   });
   $('#discard')?.addEventListener('click', () => { localStorage.removeItem(ACTIVE_KEY); renderSetup(main, false); });
 
+  if (autostart && isNative) return void startRun(main, loadSettings());
   if (autostart) {
     // iOS needs one tap before the page may speak or play audio.
     const o = document.createElement('div');
@@ -91,54 +120,50 @@ function renderSetup(main, autostart) {
 
 // ------------------------------------------------------------------ running
 
-function startRun(main, settings) {
+const now = () => Date.now();
+const speakQueue = () => { if (session && !isNative) for (const x of session.engine.speech()) speak(x.text, { interrupt: x.interrupt }); };
+
+async function startRun(main, settings) {
   unlockSpeech(); // inside the tap
-  const now = Date.now();
-  const tracker = new RunTracker();
-  tracker.start(now);
-  session = {
-    tracker,
-    settings,
-    coach: new Coach({ targetPace: settings.targetPace, tolerance: settings.tolerance }),
-    muted: !settings.coach,
-    pendingFinish: 0,
-    lastAnnounceMin: 0,
-    lastFixAt: 0,
-    watchId: null,
-    timers: [],
-    listener: null,
-    remote: null,
-    heard: '',
-    voiceState: settings.voice ? 'starting' : 'off',
-    hiddenAt: 0,
-  };
-
-  if (!('geolocation' in navigator)) {
-    speak('This browser has no GPS access.');
-  } else {
-    session.watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  autoConnect();
+  const engine = isNative ? new NativeEngine() : new Engine();
+  session = { engine, settings, watchId: null, timers: [], listener: null, remote: null, heard: '', voiceState: settings.voice ? 'starting' : 'off', hiddenAt: 0 };
+  const args = { kind: 'run', now: now(), meta: { name: 'Run', sport: 'run' }, settings };
+  if (isNative) {
+    const st = await engine.start(args);
+    session.geoDenied = Boolean(st.denied);
+    attach(main);
+    return;
   }
+  engine.start(args);
+  if (!('geolocation' in navigator)) speak('This browser has no GPS access.');
+  else session.watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   keepAwake(true);
-
   if (settings.voice && recognitionSupported()) {
     session.listener = new Listener(onPhrase, (state) => { session && (session.voiceState = state); paint(); });
     session.listener.start();
   }
   if (settings.airpods) {
-    session.remote = new AirPodsRemote({
-      onPress: () => say(statusNow(), true),
-      onDouble: () => say(paceNow(), true),
-      onTriple: () => togglePause(),
-    });
+    session.remote = new AirPodsRemote({ onPress: () => command('status'), onDouble: () => command('pace'), onTriple: () => command('toggle') });
     session.remote.start('Run in progress').then((ok) => { session && (session.remoteOk = ok); paint(); });
   }
-
-  session.timers.push(setInterval(paint, 1000));
-  session.timers.push(setInterval(tick10, 10_000));
+  session.offBeat = onBeat(() => { const bpm = liveBpm(); if (session && bpm) session.engine.beat({ bpm, t: now() }); });
+  session.timers.push(setInterval(tick, 1000), setInterval(share, 10_000));
   document.addEventListener('visibilitychange', onVisibility);
+  speakQueue();
+  attach(main);
+}
 
-  const t = settings.targetPace ? ` Target ${spokenPace(settings.targetPace)}.` : '';
-  say(`Run started.${t} Waiting for GPS.`);
+/** Shows the run in progress. In the iPhone app this also happens when the page was reloaded mid-run. */
+function attach(main) {
+  watchSynced(true, session.engine.state({ now: now() }).startedAt ?? now());
+  if (isNative) {
+    session.engine.onchange = (s) => { if (!session) return; session.heard = s.heard; paint(); };
+    session.offFinished = onNative('finished', finishedByVoice);
+    const back = async () => { if (document.visibilityState === 'visible' && session && !(await session.engine.refresh()).active) finishedByVoice(); };
+    document.addEventListener('visibilitychange', back);
+    session.offBeat = () => document.removeEventListener('visibilitychange', back);
+  }
   renderLive(main);
 }
 
@@ -151,10 +176,13 @@ function renderLive(main) {
         <div class="run-pace num" id="pace">–:––</div>
         <div><span class="pace-status" id="pstatus">Waiting for GPS</span></div>
         <div id="bandbox"></div>
-        <div class="run-stats">
+        <div class="run-stats four">
+          <div><b class="num" id="bpm">–</b><span id="bpmsub">heart rate</span></div>
           <div><b class="num" id="dist">0.00</b><span>km</span></div>
           <div><b class="num" id="time">0:00</b><span>time</span></div>
           <div><b class="num" id="avg">–:––</b><span>avg /km</span></div>
+          <div><b class="num" id="rsteps">–</b><span id="rnote">steps</span></div>
+          <div><b class="num" id="rkcal">–</b><span id="rkn">kcal</span></div>
         </div>
         <div class="run-heard" id="heard" aria-live="polite"></div>
         <div class="run-indicators" id="ind"></div>
@@ -165,8 +193,8 @@ function renderLive(main) {
         <button class="btn danger hold" id="finish">Hold to finish</button>
       </div>
     </div>`;
-  $('#pause').onclick = togglePause;
-  $('#say').onclick = () => say(statusNow(), true);
+  $('#pause').onclick = () => command('toggle');
+  $('#say').onclick = () => command('status');
   const fin = $('#finish');
   let holdTimer = null;
   const cancel = () => { clearTimeout(holdTimer); fin.classList.remove('holding'); };
@@ -174,172 +202,118 @@ function renderLive(main) {
   fin.addEventListener('pointerup', cancel);
   fin.addEventListener('pointerleave', cancel);
   fin.addEventListener('contextmenu', (e) => e.preventDefault());
+  session.dark?.stop();
+  // The iPhone app keeps going with the phone locked, so it needs no pocket screen.
+  if (!isNative) session.dark = pocket(() => { const t = session.engine.state({ now: now() }); return [`${t.text.pace} /km`, [`${t.text.km} km`, t.text.time, t.bpm ? `${t.bpm} bpm` : ''].filter(Boolean).join(' · ')]; });
   // Leaving the Run tab keeps the run going; coming back re-renders this screen.
-  onLeave(() => document.body.classList.remove('running'));
+  onLeave(() => { session?.dark?.stop(); document.body.classList.remove('running'); });
   paint();
 }
 
 function onFix(pos) {
   if (!session) return;
   const { latitude: lat, longitude: lon, accuracy } = pos.coords;
-  const t = pos.timestamp || Date.now();
-  const firstGood = !session.lastFixAt && accuracy <= 30;
-  const res = session.tracker.addFix({ lat, lon, accuracy, t });
-  if (res.accepted) session.lastFixAt = t;
-  if (firstGood) say('GPS ready.');
-  if (res.split && session.settings.announceKm) say(splitSentence(res.split, session.tracker.avgPace(Date.now())));
+  session.engine.fix({ lat, lon, accuracy, t: pos.timestamp || now() });
+  speakQueue();
 }
 
 function onGeoError(err) {
-  if (!session) return;
-  if (err.code === err.PERMISSION_DENIED) {
-    say('Location permission is off, so I cannot measure pace.');
-    session.geoDenied = true;
-    paint();
-  }
-}
-
-function paceNow() {
-  const p = session.tracker.rollingPace(Date.now());
-  if (!p) return session.tracker.state === 'paused' ? 'Paused.' : 'No pace yet.';
-  const st = session.coach.status(p);
-  const tail = st === 'slow' ? ' A bit slow.' : st === 'fast' ? ' A bit fast.' : st === 'ok' ? ' On target.' : '';
-  return `Pace ${spokenPace(p)}.${tail}`;
-}
-
-function statusNow() {
-  const now = Date.now();
-  const tr = session.tracker;
-  return statusSentence({
-    pace: tr.rollingPace(now), avgPace: tr.avgPace(now), distanceM: tr.distanceM, movingS: tr.movingS(now),
-    targetPace: session.coach.targetPace, tolerance: session.coach.tolerance, paused: tr.state === 'paused',
-  });
-}
-
-function say(text, interrupt = false) {
-  if (!speechSupported()) return;
-  speak(text, { interrupt });
+  if (!session || err.code !== err.PERMISSION_DENIED) return;
+  speak('Location permission is off, so I cannot measure pace.');
+  session.geoDenied = true;
+  paint();
 }
 
 function onPhrase(alternatives) {
   if (!session) return;
-  let cmd = null;
-  for (const a of alternatives) { cmd = parseCommand(a); if (cmd) { session.heard = a; break; } }
-  if (!cmd) return;
-  paint();
-  const tr = session.tracker;
-  const now = Date.now();
-  switch (cmd.cmd) {
-    case 'pace': return say(paceNow(), true);
-    case 'status': return say(statusNow(), true);
-    case 'distance': return say(`${spokenKm(tr.distanceM)}.`, true);
-    case 'time': return say(`${spokenDuration(tr.movingS(now))}.`, true);
-    case 'average': { const a = tr.avgPace(now); return say(a ? `Average ${spokenPace(a)}.` : 'Not enough distance yet.', true); }
-    case 'heart': return say('Live heart rate is not available from Fitbit. Check your tracker. It is added to this run after it syncs.', true);
-    case 'pause': if (tr.state === 'running') togglePause(); return;
-    case 'resume': if (tr.state === 'paused') togglePause(); return;
-    case 'target':
-      session.coach.targetPace = cmd.value;
-      session.settings.targetPace = cmd.value;
-      saveSettings({ ...loadSettings(), targetPace: cmd.value });
-      return say(`Target set to ${spokenPace(cmd.value)}.`, true);
-    case 'clear-target':
-      session.coach.targetPace = null;
-      return say('Target cleared.', true);
-    case 'mute': session.muted = true; return say('Coach is quiet. Ask me anything still.', true);
-    case 'unmute': session.muted = false; return say('Coach is on.', true);
-    case 'finish':
-      session.pendingFinish = now;
-      return say('Finish the run? Say yes.', true);
-    case 'confirm':
-      if (now - session.pendingFinish < 12_000) finishRun();
-      return;
-    default: return;
+  for (const a of alternatives) {
+    const c = parseCommand(a);
+    if (!c) continue;
+    session.heard = a;
+    return void command(c.cmd, c.value);
   }
 }
 
-function togglePause() {
-  const tr = session.tracker;
-  const now = Date.now();
-  if (tr.state === 'running') { tr.pause(now); say('Paused.', true); }
-  else if (tr.state === 'paused') { tr.resume(now); say('Resumed.', true); }
-  paint();
-}
-
-function tick10() {
+async function command(cmd, value) {
   if (!session) return;
-  const now = Date.now();
-  const tr = session.tracker;
-  const pace = tr.rollingPace(now);
-  if (tr.state === 'running' && !session.muted) {
-    const cue = session.coach.evaluate({ pace, movingS: tr.movingS(now), now });
-    if (cue) say(cue.text);
-    const every = session.settings.announceMin;
-    if (every) {
-      const mins = Math.floor(tr.movingS(now) / 60);
-      if (mins >= session.lastAnnounceMin + every && mins % every === 0) { session.lastAnnounceMin = mins; say(statusNow()); }
-    }
-  }
-  if (tr.state === 'running' && session.lastFixAt && now - session.lastFixAt > 45_000 && !session.gpsWarned) {
-    session.gpsWarned = true;
-    say('GPS signal lost.');
-  }
-  if (session.lastFixAt && now - session.lastFixAt < 15_000) session.gpsWarned = false;
+  const r = await session.engine.command({ cmd, value, now: now() });
+  if (cmd === 'target') saveSettings({ ...loadSettings(), targetPace: value });
+  speakQueue();
+  if (r.finish) return void finishRun();
+  paint();
+}
 
-  // live state for the Siri Shortcut, and a local snapshot in case the page dies
-  api('/api/live', {
-    method: 'POST',
-    body: JSON.stringify({ running: true, paused: tr.state === 'paused', distanceM: tr.distanceM, movingS: tr.movingS(now), paceSecPerKm: pace, avgPaceSecPerKm: tr.avgPace(now), targetPace: session.coach.targetPace, tolerance: session.coach.tolerance }),
-  }).catch(() => {});
-  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ ...tr.summary(now), targetPace: session.coach.targetPace }));
+function tick() {
+  if (!session) return;
+  session.engine.tick({ now: now() });
+  speakQueue();
+  paint();
+}
+
+/** Live numbers for the Siri Shortcut, and a copy on the phone in case the page dies. */
+function share() {
+  if (!session) return;
+  const s = session.engine.state({ now: now() });
+  api('/api/live', { method: 'POST', body: JSON.stringify({ running: true, paused: s.state === 'paused', distanceM: s.distanceM, movingS: s.movingS, paceSecPerKm: s.pace, avgPaceSecPerKm: s.avgPace, targetPace: s.target, tolerance: s.tolerance }) }).catch(() => {});
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify(session.engine.result({ now: now() })));
 }
 
 function onVisibility() {
   if (!session) return;
-  if (document.visibilityState === 'hidden') { session.hiddenAt = Date.now(); return; }
+  if (document.visibilityState === 'hidden') { session.hiddenAt = now(); return; }
   keepAwake(true); // the wake lock is dropped when the page is hidden
   session.listener?.kick();
-  if (session.hiddenAt && Date.now() - session.hiddenAt > 20_000) say('Welcome back. GPS was paused while the screen was off.');
+  if (session.hiddenAt && now() - session.hiddenAt > 20_000) speak('Welcome back. GPS was paused while the screen was off.');
   session.hiddenAt = 0;
 }
 
 function paint() {
   if (!session || !$('#pace')) return;
-  const now = Date.now();
-  const tr = session.tracker;
-  const pace = tr.rollingPace(now);
-  $('#pace').textContent = formatPace(pace);
-  $('#dist').textContent = (tr.distanceM / 1000).toFixed(2);
-  $('#time').textContent = formatDuration(tr.movingS(now));
-  $('#avg').textContent = formatPace(tr.avgPace(now));
-  $('#pause').textContent = tr.state === 'paused' ? 'Resume' : 'Pause';
+  const s = session.engine.state({ now: now() });
+  if (!s.text) return;
+  const { pace } = s;
+  $('#pace').textContent = s.text.pace;
+  $('#dist').textContent = s.text.km;
+  $('#time').textContent = s.text.time;
+  $('#avg').textContent = s.text.avg;
+  $('#pause').textContent = s.state === 'paused' ? 'Resume' : 'Pause';
 
+  const m = movement(s.steps);
+  $('#rsteps').textContent = m.steps ? m.steps.toLocaleString('en-GB') : '–';
+  $('#rnote').textContent = m.note;
+  $('#rkcal').textContent = m.kcal || '–';
+  $('#rkn').textContent = m.kcal ? `kcal at ${m.at}` : 'kcal, after sync';
+  const bpm = s.bpm;
+  $('#bpm').textContent = bpm ?? heart.synced?.bpm ?? '–';
+  $('#bpmsub').textContent = bpm || !heart.synced ? 'heart rate' : `bpm, ${Math.round((now() - heart.synced.at) / 60_000)} min ago`;
   const ps = $('#pstatus');
-  const st = session.coach.status(pace);
-  ps.className = `pace-status ${st ?? ''}`;
-  ps.textContent = tr.state === 'paused' ? 'Paused'
+  ps.className = `pace-status ${s.paceStatus ?? ''}`;
+  ps.textContent = s.state === 'paused' ? 'Paused'
     : session.geoDenied ? 'Location is off'
-      : !session.lastFixAt ? 'Waiting for GPS'
+      : !s.hasFix ? 'Waiting for GPS'
         : !pace ? 'Measuring…'
-          : st === 'slow' ? 'Speed up' : st === 'fast' ? 'Slow down' : st === 'ok' ? 'On pace' : 'No target';
+          : { slow: 'Speed up', fast: 'Slow down', ok: 'On pace' }[s.paceStatus] ?? 'No target';
 
-  const target = session.coach.targetPace;
+  const { target } = s;
   const bb = $('#bandbox');
   if (target) {
     const lo = target - 60;
     const hi = target + 60;
     const pos = (v) => `${Math.min(100, Math.max(0, ((v - lo) / (hi - lo)) * 100))}%`;
-    const tol = session.coach.tolerance;
+    const tol = s.tolerance;
     bb.innerHTML = `<div class="band" aria-hidden="true"><div class="zone" style="left:${pos(target - tol)};right:calc(100% - ${pos(target + tol)})"></div>${pace ? `<div class="marker" style="left:${pos(pace)}"></div>` : ''}</div>
       <div class="band-labels"><span>faster</span><span>target ${formatPace(target)}</span><span>slower</span></div>`;
   } else bb.innerHTML = '';
 
-  const acc = tr.lastAccuracy;
+  const acc = s.accuracy;
   const ind = [];
   ind.push(`<span class="badge ${acc != null && acc <= 20 ? 'ok' : acc != null && acc <= 40 ? 'off' : 'err'}">GPS ${acc != null ? `±${Math.round(acc)} m` : '…'}</span>`);
   if (session.listener) ind.push(`<span class="badge ${session.voiceState === 'listening' ? 'ok' : 'off'}">voice ${esc(session.voiceState)}</span>`);
   if (session.remote) ind.push(`<span class="badge ${session.remoteOk ? 'ok' : 'off'}">AirPods ${session.remoteOk ? 'ready' : 'off'}</span>`);
-  if (session.muted) ind.push('<span class="badge off">coach quiet</span>');
+  if (isNative && s.voice && s.voice !== 'off') ind.push(`<span class="badge ${s.voice === 'listening' ? 'ok' : 'off'}">${{ listening: 'listening', denied: 'microphone not allowed', unavailable: 'needs English dictation, use Hey Siri' }[s.voice]}</span>`);
+  if (isNative) ind.push('<span class="badge ok">you can lock the phone</span>');
+  else if (!isAwake()) ind.push('<span class="badge err">screen may lock</span>');
+  if (s.muted) ind.push('<span class="badge off">coach quiet</span>');
   $('#ind').innerHTML = ind.join('');
   $('#heard').textContent = session.heard ? `Heard: “${session.heard}”` : '';
 }
@@ -347,29 +321,48 @@ function paint() {
 async function finishRun() {
   if (!session) return;
   const s = session;
-  const now = Date.now();
-  s.tracker.finish(now);
+  session = null;
   if (s.watchId != null) navigator.geolocation.clearWatch(s.watchId);
   s.timers.forEach(clearInterval);
+  s.offBeat?.();
+  s.offFinished?.();
+  s.dark?.stop();
+  disconnectHeart(); // stop using the band's battery
+  watchSynced(false);
   s.listener?.stop();
   s.listener?.unsub?.();
   s.remote?.stop();
   document.removeEventListener('visibilitychange', onVisibility);
   keepAwake(false);
-  const sum = s.tracker.summary(now);
-  const avg = s.tracker.avgPace(now);
-  say(`Run finished. ${spokenKm(sum.distanceM)} in ${spokenDuration(sum.movingS)}.${avg ? ` Average ${spokenPace(avg)}.` : ''}`, true);
-  api('/api/live', { method: 'POST', body: JSON.stringify({ running: false, distanceM: sum.distanceM, movingS: sum.movingS }) }).catch(() => {});
-  session = null;
+  const run = await s.engine.finish({ now: now() });
+  if (isNative) s.engine.close();
+  else {
+    for (const x of s.engine.speech()) speak(x.text, { interrupt: x.interrupt });
+    api('/api/live', { method: 'POST', body: JSON.stringify({ running: false, distanceM: run.distanceM, movingS: run.movingS }) }).catch(() => {});
+  }
   localStorage.removeItem(ACTIVE_KEY);
   document.body.classList.remove('running');
-  await saveRun({ ...sum, targetPace: s.coach.targetPace });
+  await saveRun(run);
+}
+
+/** "Finish run", "yes": the app has already closed the run and kept it. */
+async function finishedByVoice() {
+  if (!session) return;
+  session.offBeat?.();
+  session.offFinished?.();
+  session.engine.close();
+  session = null;
+  watchSynced(false);
+  document.body.classList.remove('running');
+  await flushNative();
+  navigate('/activity');
 }
 
 async function saveRun(run) {
-  if (!run || run.distanceM < 10) { navigate('/activity'); return; }
+  if (!run || run.distanceM < 10) { if (isNative && run) native('ack', { startedAt: run.startedAt }); navigate('/activity'); return; }
   try {
     const saved = await api('/api/runs', { method: 'POST', body: JSON.stringify(run) });
+    if (isNative) await native('ack', { startedAt: run.startedAt });
     navigate(`/runs/${saved.id}`);
   } catch {
     // offline or Access session expired: keep it and retry next time the Run tab opens
@@ -381,6 +374,7 @@ async function saveRun(run) {
 }
 
 async function flushPending() {
+  if (isNative) await flushNative();
   const pending = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
   if (!pending.length) return;
   const left = [];
@@ -388,4 +382,14 @@ async function flushPending() {
     try { await api('/api/runs', { method: 'POST', body: JSON.stringify(r) }); } catch { left.push(r); }
   }
   localStorage.setItem(PENDING_KEY, JSON.stringify(left));
+}
+
+/** Runs the iPhone app finished but could not hand over, for example without signal. */
+export async function flushNative() {
+  for (const r of await native('pending')) {
+    try {
+      if (r.kind === 'run' && r.distanceM >= 10) await api('/api/runs', { method: 'POST', body: JSON.stringify(r) });
+      await native('ack', { startedAt: r.startedAt });
+    } catch { /* next time */ }
+  }
 }

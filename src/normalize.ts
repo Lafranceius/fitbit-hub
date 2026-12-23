@@ -128,8 +128,20 @@ export const METRIC_READERS: Record<string, (type: string, raw: unknown) => numb
   altitude: (t, r) => toKm(pickNumber(valueObject(t, r), [/gain.*sum|sum/i, /millimeters|meters/i])),
   'total-calories': (t, r) => pickNumber(valueObject(t, r), [/kcal.*sum|sum.*kcal/i, /sum/i, /kcal|calories/i])?.value ?? null,
   'active-energy-burned': (t, r) => pickNumber(valueObject(t, r), [/kcal.*sum|sum.*kcal/i, /sum/i, /kcal|calories/i])?.value ?? null,
-  'active-minutes': (t, r) => pickNumber(valueObject(t, r), [/total|sum/i, /minutes/i])?.value ?? null,
-  'active-zone-minutes': (t, r) => pickNumber(valueObject(t, r), [/total|activeZoneMinutesSum/i, /sum/i, /minutes/i])?.value ?? null,
+  'active-minutes': (t, r) => {
+    // Light is strolling around; Google's own active minutes start at moderate.
+    // One entry per activity level: { activeMinutesRollupByActivityLevel: [{ activityLevel, activeMinutesSum }] }
+    const levels = valueObject(t, r)?.activeMinutesRollupByActivityLevel;
+    if (Array.isArray(levels)) return levels.reduce((a: number, l) => a + (l?.activityLevel === 'LIGHT' ? 0 : Number(l?.activeMinutesSum) || 0), 0);
+    return pickNumber(valueObject(t, r), [/total|sum/i, /minutes/i])?.value ?? null;
+  },
+  'active-zone-minutes': (t, r) => {
+    const v = valueObject(t, r);
+    const total = pickNumber(v, [/total|activeZoneMinutesSum/i], false);
+    if (total) return total.value;
+    const zones = numericLeaves(v).filter((l) => /sum/i.test(l.key)); // one sum per heart zone
+    return zones.length ? zones.reduce((a, l) => a + l.value, 0) : pickNumber(v, [/minutes/i])?.value ?? null;
+  },
   'heart-rate': (t, r) => pickNumber(valueObject(t, r), [/avg|average|mean/i, /beatsPerMinute|bpm/i])?.value ?? null,
   'heart-rate-min': (t, r) => pickNumber(valueObject(t, r), [/min/i], false)?.value ?? null,
   'heart-rate-max': (t, r) => pickNumber(valueObject(t, r), [/max/i], false)?.value ?? null,

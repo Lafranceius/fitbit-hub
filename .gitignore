@@ -18,3 +18,9 @@ node_modules/
 dist/
 .DS_Store
 .claude/
+
+# iPhone app: your own host name and signing, and build output
+ios/Local.xcconfig
+ios/build/
+ios/App/engine.js
+xcuserdata/

@@ -139,6 +139,10 @@ export function accessGuard(cfg: Config, verifier: AccessVerifier | null): Middl
     if (!claims) {
       return c.text('Forbidden: missing or invalid Cloudflare Access token', 403, { 'Cache-Control': 'no-store' });
     }
+    // A service token sits on a phone in a widget or a Siri Shortcut. It may only read these.
+    if (!claims.email && claims.common_name && !(c.req.method === 'GET' && ['/api/widget', '/api/live', '/api/say'].includes(c.req.path))) {
+      return c.text('Forbidden: this service token can only read the widget and the live run', 403, { 'Cache-Control': 'no-store' });
+    }
     c.set('identity' as never, (claims.email || claims.common_name || claims.sub || 'access') as never);
     return next();
   };

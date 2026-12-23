@@ -149,6 +149,18 @@ describe('Cloudflare Access', () => {
     expect((await ok.json()).identity).toBe('me@example.test');
   });
 
+  it('app: a service token can read the widget and nothing else', async () => {
+    const app = createApp({ cfg: cfg({ CF_ACCESS_TEAM_DOMAIN: team, CF_ACCESS_AUD: 'aud123' }), db: openDb(':memory:'), syncer: null, publicDir: 'public', verifier });
+    const { email: _, ...rest } = good;
+    const headers = { 'cf-access-jwt-assertion': makeJwt(privateKey, 'k1', { ...rest, common_name: 'widget.access' }) };
+    const w = await app.request('/api/widget', { headers });
+    expect(w.status).toBe(200);
+    expect(await w.json()).toMatchObject({ readiness: null, steps: null, heart: null, plan: expect.any(String) });
+    for (const p of ['/api/live', '/api/say']) expect((await app.request(p, { headers })).status).toBe(200);
+    for (const p of ['/', '/api/day', '/api/activities', '/mcp', '/api/ai']) expect((await app.request(p, { headers })).status).toBe(403);
+    expect((await app.request('/api/live', { method: 'POST', headers, body: '{}' })).status).toBe(403);
+  });
+
   it('app: refuses cross-site POSTs', async () => {
     const app = createApp({ cfg: cfg(), db: openDb(':memory:'), syncer: null, publicDir: 'public' });
     const run = { startedAt: 1.8e12, endedAt: 1.8e12 + 600_000, distanceM: 2000, movingS: 600, splits: [], track: [] };

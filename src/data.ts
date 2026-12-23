@@ -4,10 +4,13 @@ import type { Config } from './config.js';
 import type { DB } from './db.js';
 import { getTokens } from './google/oauth.js';
 import { normalizeExercise, normalizeSleep, readMetric, type Exercise, type SleepNight } from './normalize.js';
+import { readZones, type Zone } from './insights.js';
 import { addDays, localDate, localMidnight } from './time.js';
 
 export interface DaySummary {
   date: string;
+  /** The night that sleep and body signals come from: the day before until there is a new one. */
+  nightOf: string;
   demo: boolean;
   steps: number | null;
   distanceKm: number | null;
@@ -21,7 +24,9 @@ export interface DaySummary {
   hrv: number | null;
   spo2: number | null;
   breathingRate: number | null;
+  /** Degrees above or below the usual night; null until Google knows what is usual. */
   skinTempDelta: number | null;
+  skinTempC: number | null;
   vo2max: number | null;
   weightKg: number | null;
   bodyFatPct: number | null;
@@ -47,8 +52,17 @@ export interface DataSource {
   trends(days: number, endDate: string): Trends;
   exercises(limit: number): Exercise[];
   sleeps(days: number, endDate: string): SleepNight[];
+  heartRate(date: string): [number, number][];
+  zones(date: string): Zone[] | null;
+  nightOf(date: string): string;
 }
 
+/** Minutes added up to quarter hours. */
+const quarters = (list: [number, number][]): [number, number][] => {
+  const m = new Map<number, number>();
+  for (const [t, v] of list) { const q = Math.floor(t / 900_000) * 900_000; m.set(q, (m.get(q) ?? 0) + v); }
+  return [...m];
+};
 const round = (v: number | null, d = 0) => (v === null ? null : Math.round(v * 10 ** d) / 10 ** d);
 
 // ------------------------------------------------------------------ real data
@@ -116,15 +130,34 @@ export function realSource(cfg: Config, db: DB): DataSource {
     return out;
   };
 
+  const skinTemp = (date: string) => {
+    const row = db.prepare("SELECT json FROM points WHERE type = 'daily-sleep-temperature-derivations' AND civil_date = ? LIMIT 1").get(date) as { json: string } | undefined;
+    const t = row ? (JSON.parse(row.json).dailySleepTemperatureDerivations ?? {}) : {};
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null); // Google sends "NaN" while learning
+    const night = num(t.nightlyTemperatureCelsius);
+    const usual = num(t.baselineTemperatureCelsius);
+    return { skinTempC: round(night, 1), skinTempDelta: night === null || usual === null ? null : round(night - usual, 1) };
+  };
+
+  const nightOf = (date: string): string => {
+    if (date !== tzDate(Date.now())) return date;
+    const has = (d: string) => sleepNights(d, d).length > 0 || Boolean(db.prepare("SELECT 1 FROM points WHERE type IN ('daily-heart-rate-variability', 'daily-oxygen-saturation', 'daily-respiratory-rate') AND civil_date = ? LIMIT 1").get(d));
+    const before = addDays(date, -1);
+    return !has(date) && has(before) ? before : date;
+  };
+
   return {
     demo: false,
+    nightOf,
     day(date) {
+      const night = nightOf(date);
       const d = (type: string, metric = type) => dailyRange(type, date, date, metric).get(date) ?? null;
       const ex = (db.prepare('SELECT json FROM points WHERE type = ? AND civil_date = ? ORDER BY start_ts').all('exercise', date) as { json: string }[])
         .map((r) => normalizeExercise(JSON.parse(r.json)));
-      const sleep = mainSleepByDate(sleepNights(date, date)).get(date) ?? null;
+      const sleep = mainSleepByDate(sleepNights(night, night)).get(night) ?? null;
       return {
         date,
+        nightOf: night,
         demo: false,
         steps: round(d('steps')),
         distanceKm: round(d('distance'), 2),
@@ -133,19 +166,19 @@ export function realSource(cfg: Config, db: DB): DataSource {
         activeCalories: round(d('active-energy-burned')),
         activeMinutes: round(d('active-minutes')),
         azm: round(d('active-zone-minutes')),
-        restingHr: round(listOrDaily('daily-resting-heart-rate', date)),
+        restingHr: round(listOrDaily('daily-resting-heart-rate', night)),
         hrAvg: round(d('heart-rate')),
-        hrv: round(listOrDaily('daily-heart-rate-variability', date), 1),
-        spo2: round(listOrDaily('daily-oxygen-saturation', date), 1),
-        breathingRate: round(listOrDaily('daily-respiratory-rate', date), 1),
-        skinTempDelta: round(listOrDaily('daily-sleep-temperature-derivations', date), 1),
+        hrv: round(listOrDaily('daily-heart-rate-variability', night), 1),
+        spo2: round(listOrDaily('daily-oxygen-saturation', night), 1),
+        breathingRate: round(listOrDaily('daily-respiratory-rate', night), 1),
+        ...skinTemp(night),
         vo2max: round(latestUpTo('daily-vo2-max', date) ?? latestUpTo('vo2-max', date), 1),
         weightKg: round(latestUpTo('weight', date), 1),
         bodyFatPct: round(latestUpTo('body-fat', date), 1),
         waterMl: round(sumListRange('hydration-log', date, date).get(date) ?? null),
         sleep,
         hr: intraday('heart-rate', date),
-        stepsIntraday: intraday('steps', date),
+        stepsIntraday: quarters(intraday('steps', date)),
         exercises: ex,
       };
     },
@@ -190,6 +223,11 @@ export function realSource(cfg: Config, db: DB): DataSource {
     },
     sleeps(days, endDate) {
       return [...mainSleepByDate(sleepNights(addDays(endDate, -days + 1), endDate)).values()].sort((a, b) => (b.end ?? 0) - (a.end ?? 0));
+    },
+    heartRate: (date) => intraday('heart-rate', date),
+    zones(date) {
+      const row = db.prepare("SELECT json FROM points WHERE type = 'daily-heart-rate-zones' AND civil_date <= ? ORDER BY civil_date DESC LIMIT 1").get(date) as { json: string } | undefined;
+      return row ? readZones(JSON.parse(row.json)) : null;
     },
   };
 }
@@ -272,7 +310,7 @@ export function demoSource(cfg: Config): DataSource {
     }
     const steps = stepsIntraday.reduce((a, [, s]) => a + s, 0);
     return {
-      date, demo: true,
+      date, nightOf: date, demo: true,
       steps,
       distanceKm: Math.round(steps * 0.00072 * 100) / 100,
       floors: Math.round((4 + r() * 12) * dayFrac),
@@ -286,6 +324,7 @@ export function demoSource(cfg: Config): DataSource {
       spo2: Math.round((95.5 + r() * 2.5) * 10) / 10,
       breathingRate: Math.round((13.5 + r() * 2.5) * 10) / 10,
       skinTempDelta: Math.round((r() - 0.5) * 1.2 * 10) / 10,
+      skinTempC: 34.2,
       vo2max: 47.5,
       weightKg: Math.round((76 + Math.sin(Date.parse(date) / 6e8) * 0.8) * 10) / 10,
       bodyFatPct: 17.2,
@@ -296,6 +335,7 @@ export function demoSource(cfg: Config): DataSource {
 
   return {
     demo: true,
+    nightOf: (date) => date,
     day,
     trends(days, endDate) {
       const from = addDays(endDate, -days + 1);
@@ -323,6 +363,8 @@ export function demoSource(cfg: Config): DataSource {
     sleeps(days, endDate) {
       return Array.from({ length: days }, (_, i) => sleepFor(addDays(endDate, -i)));
     },
+    heartRate: (date) => day(date).hr,
+    zones: () => null,
   };
 }
 

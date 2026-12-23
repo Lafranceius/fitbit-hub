@@ -1,0 +1,8 @@
+// Defaults with no personal values. ios/build.sh writes the real ones to Local.xcconfig (git-ignored).
+HUB_SCHEME = https
+HUB_HOST = hub.example.com
+HUB_PORT =
+HUB_LOGIN_HOST = team.cloudflareaccess.com
+HUB_BUNDLE_ID = com.example.fitbithub
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

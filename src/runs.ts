@@ -3,7 +3,8 @@
 // same time once the tracker has synced.
 import { randomUUID } from 'node:crypto';
 import type { DB } from './db.js';
-import { normalizeExercise, readMetric, type Exercise } from './normalize.js';
+import { syncedHr } from './activities.js';
+import { normalizeExercise, type Exercise } from './normalize.js';
 
 export interface Split { km: number; seconds: number }
 export interface RunInput {
@@ -14,6 +15,7 @@ export interface RunInput {
   targetPace?: number | null;
   splits: Split[];
   track: [number, number, number][]; // lat, lon, t (ms)
+  hr?: [number, number][]; // t (ms), bpm, live from the watch
 }
 export interface RunRow extends RunInput { id: string; avgPace: number | null }
 
@@ -26,6 +28,10 @@ export interface LiveState {
   avgPaceSecPerKm: number | null;
   targetPace: number | null;
   tolerance: number | null;
+  sport: string;
+  name: string | null;
+  bpm: number | null;
+  steps: number | null;
   updatedAt: number;
 }
 
@@ -51,19 +57,27 @@ export function parseRunInput(body: unknown): RunInput | null {
     .slice(0, 20_000)
     .filter((p): p is [number, number, number] => Array.isArray(p) && p.length >= 3 && p.slice(0, 3).every((x) => Number.isFinite(Number(x))))
     .map((p) => [Math.round(Number(p[0]) * 1e6) / 1e6, Math.round(Number(p[1]) * 1e6) / 1e6, Math.round(Number(p[2]))] as [number, number, number]);
-  return { startedAt, endedAt, distanceM, movingS, targetPace: num(b.targetPace, 120, 1200), splits, track };
+  const hr = (Array.isArray(b.hr) ? b.hr : []).slice(0, 20_000).flatMap((p): [number, number][] => {
+    const t = num(p?.[0], 1.5e12, 4e12);
+    const v = num(p?.[1], 25, 250);
+    return t !== null && v !== null ? [[t, Math.round(v)]] : [];
+  });
+  return { startedAt, endedAt, distanceM, movingS, targetPace: num(b.targetPace, 120, 1200), splits, track, hr };
 }
 
 export function saveRun(db: DB, r: RunInput): RunRow {
+  // The phone sends a run again when it never heard the answer. Same start means same run.
+  const seen = db.prepare('SELECT id FROM runs WHERE started_at = ?').get(r.startedAt) as { id: string } | undefined;
+  if (seen) return getRun(db, seen.id)!;
   const id = randomUUID();
   const avgPace = r.distanceM > 50 ? r.movingS / (r.distanceM / 1000) : null;
-  db.prepare(`INSERT INTO runs (id, started_at, ended_at, distance_m, moving_s, avg_pace, target_pace, splits, track, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, r.startedAt, r.endedAt, r.distanceM, r.movingS, avgPace, r.targetPace ?? null, JSON.stringify(r.splits), JSON.stringify(r.track), Date.now());
+  db.prepare(`INSERT INTO runs (id, started_at, ended_at, distance_m, moving_s, avg_pace, target_pace, splits, track, created_at, hr)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, r.startedAt, r.endedAt, r.distanceM, r.movingS, avgPace, r.targetPace ?? null, JSON.stringify(r.splits), JSON.stringify(r.track), Date.now(), JSON.stringify(r.hr ?? []));
   return { ...r, id, avgPace };
 }
 
-interface DbRun { id: string; started_at: number; ended_at: number; distance_m: number; moving_s: number; avg_pace: number | null; target_pace: number | null; splits: string; track: string }
+interface DbRun { id: string; started_at: number; ended_at: number; distance_m: number; moving_s: number; avg_pace: number | null; target_pace: number | null; splits: string; track: string; hr: string }
 
 const toRow = (r: DbRun, withTrack: boolean): RunRow => ({
   id: r.id, startedAt: r.started_at, endedAt: r.ended_at, distanceM: r.distance_m, movingS: r.moving_s,
@@ -80,13 +94,8 @@ export function getRun(db: DB, id: string): (RunRow & { fitbit: Exercise | null;
   const pad = 5 * 60_000;
   const ex = db.prepare('SELECT json FROM points WHERE type = ? AND start_ts <= ? AND end_ts >= ? ORDER BY ABS(start_ts - ?) LIMIT 1')
     .get('exercise', r.ended_at + pad, r.started_at - pad, r.started_at) as { json: string } | undefined;
-  const hrRows = db.prepare('SELECT ts, json FROM intraday WHERE type = ? AND ts >= ? AND ts <= ? ORDER BY ts')
-    .all('heart-rate', r.started_at - 60_000, r.ended_at) as { ts: number; json: string }[];
-  const hr: [number, number][] = [];
-  for (const h of hrRows) {
-    const v = readMetric('heart-rate', JSON.parse(h.json));
-    if (v !== null) hr.push([h.ts, Math.round(v)]);
-  }
+  const live = JSON.parse(r.hr) as [number, number][];
+  const hr = live.length > 5 ? live : syncedHr(db, r.started_at, r.ended_at);
   return { ...toRow(r, true), fitbit: ex ? normalizeExercise(JSON.parse(ex.json)) : null, hr };
 }
 
@@ -110,6 +119,10 @@ export function setLive(body: unknown): LiveState | null {
     avgPaceSecPerKm: num(b.avgPaceSecPerKm, 60, 3600),
     targetPace: num(b.targetPace, 60, 3600),
     tolerance: num(b.tolerance, 0, 600),
+    sport: typeof b.sport === 'string' ? b.sport.slice(0, 60) : 'run',
+    name: typeof b.name === 'string' ? b.name.slice(0, 80) : null,
+    bpm: num(b.bpm, 25, 250),
+    steps: b.steps == null ? null : num(b.steps, 0, 200_000),
     updatedAt: Date.now(),
   };
   return live;
@@ -143,6 +156,7 @@ export function spokenDuration(sec: number): string {
 /** The sentence a Siri Shortcut speaks for "what's my pace?". */
 export function liveSentence(l: LiveState | null): string {
   if (!l || !l.running) return 'No run in progress.';
+  if (l.sport !== 'run') return `${l.name ?? 'Training'}, ${spokenDuration(l.movingS)}.${l.bpm ? ` Heart rate ${l.bpm}.` : ''}`;
   const parts: string[] = [];
   if (l.paused) parts.push('Paused.');
   parts.push(l.paceSecPerKm ? `Pace ${spokenPace(l.paceSecPerKm)}.` : 'Pace not available yet.');

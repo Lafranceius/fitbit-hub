@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key><string>Fitbit Hub</string>
+  <key>CFBundleName</key><string>Fitbit Hub</string>
+  <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>hub</string><key>CFBundleURLSchemes</key><array><string>fitbithub</string></array></dict></array>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>UILaunchScreen</key><dict><key>UIColorName</key><string>Background</string></dict>
+  <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+  <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+  <key>UIBackgroundModes</key><array><string>location</string><string>bluetooth-central</string><string>audio</string><string>fetch</string></array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string></array>
+  <key>NSSupportsLiveActivities</key><true/>
+  <key>NSSupportsLiveActivitiesFrequentUpdates</key><true/>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Measures pace and distance during a session, also with the phone locked.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Reads live heart rate from your band during a session.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Listens for commands like "pace" or "pause" during a run.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Understands your spoken commands during a run. This happens on the phone.</string>
+  <key>NSAlarmKitUsageDescription</key><string>Rings the wake-up alarms you set in this app.</string>
+  <key>NSMotionUsageDescription</key><string>Counts your steps during a session when you carry the phone.</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>WKAppBoundDomains</key><array><string>$(HUB_HOST)</string><string>$(HUB_LOGIN_HOST)</string></array>
+  <key>HubScheme</key><string>$(HUB_SCHEME)</string>
+  <key>HubHost</key><string>$(HUB_HOST)</string>
+  <key>HubPort</key><string>$(HUB_PORT)</string>
+  <key>HubGroup</key><string>group.$(HUB_BUNDLE_ID)</string>
+</dict></plist>

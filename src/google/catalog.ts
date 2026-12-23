@@ -42,11 +42,11 @@ export interface TypeDef {
 
 export const DATA_TYPES: TypeDef[] = [
   // Activity
-  { id: 'steps', label: 'Steps', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, intradayWindowS: 900 },
-  { id: 'distance', label: 'Distance', group: 'Activity', kind: 'interval', scope: 'activity', daily: true },
+  { id: 'steps', label: 'Steps', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, intradayWindowS: 60 },
+  { id: 'distance', label: 'Distance', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, intradayWindowS: 60 },
   { id: 'floors', label: 'Floors', group: 'Activity', kind: 'interval', scope: 'activity', daily: true },
   { id: 'altitude', label: 'Altitude gain', group: 'Activity', kind: 'interval', scope: 'activity', daily: true },
-  { id: 'total-calories', label: 'Calories burned', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, rollupMaxDays: 14 },
+  { id: 'total-calories', label: 'Calories burned', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, intradayWindowS: 60, rollupMaxDays: 14 },
   { id: 'active-energy-burned', label: 'Active calories', group: 'Activity', kind: 'interval', scope: 'activity', daily: true },
   { id: 'active-minutes', label: 'Active minutes', group: 'Activity', kind: 'interval', scope: 'activity', daily: true, rollupMaxDays: 14 },
   { id: 'active-zone-minutes', label: 'Active Zone Minutes', group: 'Activity', kind: 'interval', scope: 'activity', daily: true },

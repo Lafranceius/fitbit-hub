@@ -1,12 +1,12 @@
 {
   "name": "Fitbit Hub",
   "short_name": "Fitbit Hub",
-  "description": "Your Fitbit data and a run coach that talks through your AirPods.",
+  "description": "Live training, progress and coaching for a Fitbit band without a screen.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0e0e0f",
-  "theme_color": "#0e0e0f",
+  "background_color": "#0c0e12",
+  "theme_color": "#0c0e12",
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
@@ -14,6 +14,7 @@
     { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ],
   "shortcuts": [
+    { "name": "Start training", "url": "/live" },
     { "name": "Start a run", "url": "/run?start=1" },
     { "name": "Today", "url": "/" }
   ]

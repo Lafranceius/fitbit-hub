@@ -61,6 +61,24 @@ CREATE TABLE IF NOT EXISTS runs (
   track TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+-- Live activities from the phone (gym, beach volleyball, anything). See activities.ts for the JSON.
+CREATE TABLE IF NOT EXISTS activities (
+  id TEXT PRIMARY KEY,
+  sport TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS activities_start ON activities (started_at);
+CREATE TABLE IF NOT EXISTS routines (id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS journal (date TEXT PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+-- One row per paid model call, so the monthly budget can be enforced.
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL,
+  input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, usd REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_cache (hash TEXT PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL);
 `;
 
 export function openDb(path: string): DB {
@@ -71,6 +89,8 @@ export function openDb(path: string): DB {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  // Heart rate from Bluetooth, added to runs later.
+  if (!(db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).some((c) => c.name === 'hr')) db.exec("ALTER TABLE runs ADD COLUMN hr TEXT NOT NULL DEFAULT '[]'");
   return db;
 }
 
