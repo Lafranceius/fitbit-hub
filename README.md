@@ -2,6 +2,8 @@
 
 My Fitbit data on my own server, and my own iPhone app for training with a band that has no screen.
 
+![Swift](https://img.shields.io/badge/Swift-F05138?logo=swift&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white) ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black) ![CSS](https://img.shields.io/badge/CSS-663399?logo=css&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white) ![Bash](https://img.shields.io/badge/Bash-4EAA25?logo=gnubash&logoColor=white)
+
 ![The app: today, the day part by part, activities, logging a set](docs/app.png)
 
 *Screenshots use invented data.*
@@ -15,7 +17,34 @@ My Fitbit data on my own server, and my own iPhone app for training with a band 
 - **One tap per set.** The next set starts from the one just logged, with a rest timer and a timer for holds.
 - **Widget and alarms.**
 
-Swift for the sensors, lock screen, speech and widget; the screens are the web app below. How to build it: [docs/IPHONE.md](docs/IPHONE.md).
+How to build it: [docs/IPHONE.md](docs/IPHONE.md).
+
+## The Swift code
+
+Native Swift and SwiftUI, with no third-party packages.
+
+| File | What it does | Apple frameworks |
+|---|---|---|
+| [`Hub.swift`](ios/App/Hub.swift) | Holds a session together: GPS, steps, saving, lock screen. Keeps going in the background | Core Location, Core Motion, ActivityKit |
+| [`Band.swift`](ios/App/Band.swift) | Finds the band, reads heart rate live, reconnects by itself, lets go afterwards to spare its battery | Core Bluetooth |
+| [`Listener.swift`](ios/App/Listener.swift) | Understands spoken commands on the phone itself, also when it is locked | Speech, AVFoundation |
+| [`Voice.swift`](ios/App/Voice.swift) | Talks over the music and gives the sound back | AVFoundation |
+| [`Engine.swift`](ios/App/Engine.swift) | Runs the JavaScript session engine inside the app, so app and website share the same rules | JavaScriptCore |
+| [`HubWidget.swift`](ios/Widget/HubWidget.swift) | Home and Lock Screen widgets and the live session | SwiftUI, WidgetKit, ActivityKit |
+| [`Siri.swift`](ios/App/Siri.swift) | "Start a run", "what's my pace" | App Intents |
+| [`Alarms.swift`](ios/App/Alarms.swift) | Wake-up alarms that ring on silent and in Focus | AlarmKit |
+| [`WebApp.swift`](ios/App/WebApp.swift) | Shows the web app and lets it talk to the sensors | SwiftUI, WebKit |
+
+## One app, several languages
+
+| Language | Where | What it does |
+|---|---|---|
+| Swift | [`ios/`](ios) | the iPhone app and its widgets |
+| TypeScript | [`src/`](src) | the server: Google sync, login check, training rules, coach |
+| JavaScript | [`public/js/`](public/js) | the screens, hand-drawn charts and the session engine |
+| CSS | [`public/app.css`](public/app.css) | the design, without a framework |
+| SQL | [`src/db.ts`](src/db.ts) | the SQLite database |
+| Bash | [`scripts/`](scripts) | build and deploy to a Raspberry Pi |
 
 ## What it does
 
@@ -49,13 +78,6 @@ Without a connected account it shows demo data.
 
 
 ## Stack
-
-| Part | Language | What it does |
-|---|---|---|
-| `ios/` | Swift | Core Bluetooth, Core Location, Core Motion, ActivityKit, WidgetKit, App Intents, AlarmKit, Speech |
-| `src/` | TypeScript | the server: Google sync, database, login check, training rules, coach |
-| `public/` | JavaScript, CSS | the screens, the charts and the session engine that the app runs too |
-| `scripts/` | Bash | build and deploy to the Raspberry Pi |
 
 Node 24, Hono, `node:sqlite`, plain JS modules in the browser, hand-drawn SVG charts. It runs on a Raspberry Pi behind a Cloudflare Tunnel, and Cloudflare Access decides who gets in. The server also checks the Access token itself, and refuses tunnel traffic until Access is configured.
 
